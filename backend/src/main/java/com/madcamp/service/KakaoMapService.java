@@ -84,11 +84,25 @@ public class KakaoMapService {
         GroupSession session = groupSessionRepository.findById(sessionId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "존재하지 않는 세션입니다: " + sessionId));
 
-        if (request == null || request.location() == null || request.location().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "location(출발 위치 문자열)은 필수입니다.");
+        if (request == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "요청 본문이 비어 있습니다.");
         }
 
-        String location = request.location().trim();
+        boolean hasLat = request.lat() != null;
+        boolean hasLng = request.lng() != null;
+        if (hasLat != hasLng) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "lat과 lng는 함께 전달해야 합니다.");
+        }
+
+        boolean hasCoords = hasLat && hasLng;
+        boolean hasLocation = request.location() != null && !request.location().isBlank();
+        if (!hasCoords && !hasLocation) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "location(출발 위치 문자열) 또는 lat/lng 좌표 중 하나는 필수입니다."
+            );
+        }
+
         int radius = (request.radiusMeters() == null) ? DEFAULT_RADIUS_METERS : request.radiusMeters();
         if (radius < MIN_RADIUS_METERS || radius > MAX_RADIUS_METERS) {
             throw new ResponseStatusException(
@@ -100,8 +114,20 @@ public class KakaoMapService {
         String sort = normalizeSort(request.sort());
         String menuName = resolveMenuName(sessionId, request.menuName());
 
-        ResolvedLocation origin = resolveLocation(location);
-
+        ResolvedLocation origin;
+        if (hasCoords) {
+            double lat = request.lat();
+            double lng = request.lng();
+            if (Double.isNaN(lat) || Double.isInfinite(lat) || lat < -90.0 || lat > 90.0
+                    || Double.isNaN(lng) || Double.isInfinite(lng) || lng < -180.0 || lng > 180.0) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "유효하지 않은 위도/경도 값입니다.");
+            }
+            String label = hasLocation ? request.location().trim() : "현재 위치";
+            origin = new ResolvedLocation(label, label, "현재 위치", lat, lng);
+        } else {
+            origin = resolveLocation(request.location().trim());
+        }
+        
         session.setLocation(origin.lat(), origin.lng(), radius);
         groupSessionRepository.save(session);
 

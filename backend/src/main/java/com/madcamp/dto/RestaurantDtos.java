@@ -8,11 +8,16 @@ public final class RestaurantDtos {
     }
 
     public record RestaurantSearchRequest(
-            String location,      // 필수: 예) "KAIST", "대전 유성구 대학로 291"
+            String location,      // 선택(lat/lng 미입력 시 필수): 예) "KAIST", "대전 유성구 대학로 291"
+            Double lat,           // 선택(location 미입력 시 필수): 현재 위치 위도
+            Double lng,           // 선택(location 미입력 시 필수): 현재 위치 경도
             Integer radiusMeters, // 선택: 기본 1000 (100~20000)
             String menuName,      // 선택: 생략 시 세션 최종 추천 메뉴 자동 사용
-            String sort           // 선택: "distance"(기본) 또는 "accuracy"
+            String sort           // 선택: "distance" 또는 "accuracy"(기본)
     ) {
+        public RestaurantSearchRequest(String location, Integer radiusMeters, String menuName, String sort) {
+            this(location, null, null, radiusMeters, menuName, sort);
+        }
     }
 
     public record ResolvedLocation(
