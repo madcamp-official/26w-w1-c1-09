@@ -1,6 +1,7 @@
 package com.madcamp.service;
 
 import com.madcamp.dto.SessionDtos.CardsResponse;
+import com.madcamp.dto.SessionDtos.HostActionRequest;
 import com.madcamp.dto.SessionDtos.JoinRequest;
 import com.madcamp.dto.SessionDtos.JoinResponse;
 import com.madcamp.dto.SessionDtos.MenuCardDto;
@@ -12,12 +13,15 @@ import com.madcamp.dto.SessionDtos.SwipeBatchRequest;
 import com.madcamp.dto.SessionDtos.SwipeBatchResponse;
 import com.madcamp.dto.SessionDtos.SwipeItem;
 import com.madcamp.entity.GroupSession;
+import com.madcamp.entity.GroupSession.Status;
 import com.madcamp.entity.Menu;
 import com.madcamp.entity.SessionParticipant;
+import com.madcamp.entity.SessionRoundCard;
 import com.madcamp.entity.SwipeResponse;
 import com.madcamp.repository.GroupSessionRepository;
 import com.madcamp.repository.MenuRepository;
 import com.madcamp.repository.SessionParticipantRepository;
+import com.madcamp.repository.SessionRoundCardRepository;
 import com.madcamp.repository.SwipeResponseRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -35,8 +39,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
-import java.util.Random;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -45,444 +48,814 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class SessionService {
 
+    private static final int CARDS_PER_ROUND = 5;
+    private static final int MAX_ROUNDS = 3;
     private static final List<String> CATEGORIES = List.of("한식", "중식", "일식", "양식", "분식");
+
+    // 구체적인 식당 유형일수록 우선순위 높음 (교집합 선택 시)
+    private static final List<String> VENUE_SPECIFICITY_ORDER = List.of(
+            "분식", "종합분식", "마라", "국밥", "족발보쌈", "냉면", "고기집",
+            "덮밥", "이탈리안", "피자", "패스트푸드", "브런치", "경양식", "백반",
+            "일식", "중식", "양식", "한식"
+    );
+
+    // 식당 유형 -> 카카오 로컬 검색에서 안정적으로 결과가 나오는 키워드
+    private static final Map<String, String> VENUE_SEARCH_KEYWORDS = Map.ofEntries(
+            Map.entry("분식", "분식"),
+            Map.entry("종합분식", "분식"),
+            Map.entry("마라", "마라탕"),
+            Map.entry("국밥", "국밥"),
+            Map.entry("족발보쌈", "보쌈"),
+            Map.entry("냉면", "냉면"),
+            Map.entry("고기집", "고기집"),
+            Map.entry("덮밥", "덮밥"),
+            Map.entry("이탈리안", "파스타"),
+            Map.entry("피자", "피자"),
+            Map.entry("패스트푸드", "버거"),
+            Map.entry("브런치", "브런치"),
+            Map.entry("경양식", "돈까스"),
+            Map.entry("백반", "백반"),
+            Map.entry("일식", "일식"),
+            Map.entry("중식", "중국집"),
+            Map.entry("양식", "양식"),
+            Map.entry("한식", "한식")
+    );
 
     private final GroupSessionRepository groupSessionRepository;
     private final SessionParticipantRepository participantRepository;
     private final MenuRepository menuRepository;
     private final SwipeResponseRepository swipeResponseRepository;
+    private final SessionRoundCardRepository roundCardRepository;
 
     @Transactional
     public SessionCreateResponse createSession() {
-        String sessionId;
-        do {
-            sessionId = UUID.randomUUID().toString().replace("-", "").substring(0, 8).toUpperCase();
-        } while (groupSessionRepository.existsById(sessionId));
-
+        String sessionId = UUID.randomUUID().toString().substring(0, 8).toUpperCase();
         GroupSession session = new GroupSession(sessionId);
         groupSessionRepository.save(session);
         return new SessionCreateResponse(session.getSessionId(), session.getStatus().name());
     }
 
-    @Transactional(readOnly = true)
-    public SessionStatusResponse getSessionStatus(String sessionId) {
-        GroupSession session = findSessionOrThrow(sessionId);
-        List<SessionParticipant> participants = participantRepository.findBySessionId(sessionId);
-        List<SwipeResponse> responses = swipeResponseRepository.findBySessionId(sessionId);
-
-        Map<String, Set<Integer>> roundsByParticipant = new HashMap<>();
-        for (SwipeResponse r : responses) {
-            roundsByParticipant
-                    .computeIfAbsent(r.getParticipantId(), k -> new HashSet<>())
-                    .add(r.getRound());
-        }
-
-        List<ParticipantSummary> summaries = participants.stream()
-                .map(p -> {
-                    Set<Integer> rounds = roundsByParticipant.getOrDefault(p.getParticipantId(), Set.of());
-                    return new ParticipantSummary(
-                            p.getParticipantId(),
-                            p.getNickname(),
-                            splitCsv(p.getAllergens()),
-                            rounds.contains(1),
-                            rounds.contains(2)
-                    );
-                })
-                .toList();
-
-        return new SessionStatusResponse(
-                session.getSessionId(),
-                session.getStatus().name(),
-                summaries.size(),
-                summaries,
-                session.getFinalMenuId()
-        );
-    }
-
     @Transactional
     public JoinResponse joinSession(String sessionId, JoinRequest request) {
-        findSessionOrThrow(sessionId);
+        GroupSession session = findSessionOrThrow(sessionId);
         if (request == null || request.nickname() == null || request.nickname().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "닉네임은 필수입니다.");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "nickname은 필수입니다.");
         }
 
         String nickname = request.nickname().trim();
         String allergensCsv = joinCsv(request.allergens());
+        String participantId = (request.participantId() == null || request.participantId().isBlank())
+                ? UUID.randomUUID().toString().substring(0, 8)
+                : request.participantId().trim();
 
-        SessionParticipant participant;
-        if (request.participantId() != null && !request.participantId().isBlank()) {
-            String pid = request.participantId().trim();
-            participant = participantRepository.findBySessionIdAndParticipantId(sessionId, pid)
-                    .map(existing -> {
-                        existing.updateInfo(nickname, allergensCsv);
-                        return existing;
-                    })
-                    .orElseGet(() -> participantRepository.save(
-                            new SessionParticipant(sessionId, pid, nickname, allergensCsv)
-                    ));
+        Optional<SessionParticipant> existing =
+                participantRepository.findBySessionIdAndParticipantId(sessionId, participantId);
+
+        SessionParticipant saved;
+        if (existing.isPresent()) {
+            saved = existing.get();
+            saved.updateInfo(nickname, allergensCsv, request.userKey());
+            participantRepository.save(saved);
         } else {
-            String newPid = UUID.randomUUID().toString();
-            participant = participantRepository.save(
-                    new SessionParticipant(sessionId, newPid, nickname, allergensCsv)
+            if (session.getStatus() != Status.WAITING) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 시작된 세션에는 새로 입장할 수 없습니다.");
+            }
+            saved = participantRepository.save(
+                    new SessionParticipant(sessionId, participantId, nickname, allergensCsv, request.userKey())
             );
+            session.assignHostIfAbsent(participantId);
+            groupSessionRepository.save(session);
         }
 
+        boolean isHost = participantId.equals(session.getHostParticipantId());
         return new JoinResponse(
                 sessionId,
-                participant.getParticipantId(),
-                participant.getNickname(),
-                splitCsv(participant.getAllergens())
+                saved.getParticipantId(),
+                saved.getNickname(),
+                splitCsv(saved.getAllergens()),
+                isHost,
+                saved.getUserKey()
         );
     }
 
-    @Transactional
-    public CardsResponse getCards(String sessionId, int round) {
+    @Transactional(readOnly = true)
+    public SessionStatusResponse getSessionStatus(String sessionId) {
         GroupSession session = findSessionOrThrow(sessionId);
-        if (round != 1 && round != 2) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "round는 1 또는 2만 가능합니다.");
+        return buildStatusResponse(session);
+    }
+
+    @Transactional
+    public SessionStatusResponse startSession(String sessionId, HostActionRequest request) {
+        GroupSession session = findSessionOrThrow(sessionId);
+        if (session.getStatus() != Status.WAITING) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 시작되었거나 종료된 세션입니다.");
         }
 
-        Set<String> restrictedAllergens = collectGroupAllergens(sessionId);
-        List<Menu> safeMenus = menuRepository.findAll().stream()
-                .filter(menu -> isSafe(menu, restrictedAllergens))
+        List<SessionParticipant> participants = participantRepository.findBySessionId(sessionId);
+        if (participants.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "최소 1명 이상 입장해야 시작할 수 있습니다.");
+        }
+        validateHost(session, request);
+
+        generateAndSaveRoundCards(sessionId, 1);
+        session.startRound(1);
+        groupSessionRepository.save(session);
+
+        return buildStatusResponse(session);
+    }
+
+    @Transactional
+    public SessionStatusResponse forceNextRound(String sessionId, HostActionRequest request) {
+        GroupSession session = findSessionOrThrow(sessionId);
+        if (session.getStatus() == Status.WAITING || session.getStatus() == Status.DONE) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "진행 중인 라운드에서만 다음 단계로 넘길 수 있습니다.");
+        }
+        validateHost(session, request);
+
+        advanceAfterRound(session);
+        return buildStatusResponse(session);
+    }
+
+    @Transactional(readOnly = true)
+    public CardsResponse getCards(String sessionId, Integer requestedRound) {
+        GroupSession session = findSessionOrThrow(sessionId);
+        int targetRound = (requestedRound == null || requestedRound <= 0)
+                ? Math.max(1, session.getCurrentRound())
+                : requestedRound;
+
+        if (session.getStatus() == Status.WAITING) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "방장이 아직 게임을 시작하지 않았습니다.");
+        }
+
+        List<SessionRoundCard> roundCards =
+                roundCardRepository.findBySessionIdAndRoundOrderByCardOrderAsc(sessionId, targetRound);
+        if (roundCards.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, targetRound + "라운드 카드가 아직 생성되지 않았습니다.");
+        }
+
+        Map<Long, Menu> menuMap = menuRepository.findAllById(
+                roundCards.stream().map(SessionRoundCard::getMenuId).toList()
+        ).stream().collect(Collectors.toMap(Menu::getId, m -> m));
+
+        List<MenuCardDto> cards = roundCards.stream()
+                .map(rc -> {
+                    Menu menu = menuMap.get(rc.getMenuId());
+                    return menu == null ? null : toDto(menu, rc.getSelectionReason());
+                })
+                .filter(dto -> dto != null)
                 .toList();
 
-        List<MenuCardDto> cards;
-        if (round == 1) {
-            cards = selectRound1Cards(sessionId, safeMenus);
-            if (session.getStatus() == GroupSession.Status.WAITING) {
-                session.changeStatus(GroupSession.Status.ROUND1);
-            }
-        } else {
-            cards = selectRound2Cards(sessionId, safeMenus);
-            if (session.getStatus() != GroupSession.Status.DONE) {
-                session.changeStatus(GroupSession.Status.ROUND2);
-            }
-        }
-
-        return new CardsResponse(sessionId, round, new ArrayList<>(restrictedAllergens), cards);
+        return new CardsResponse(
+                sessionId,
+                targetRound,
+                new ArrayList<>(collectGroupAllergens(sessionId)),
+                cards
+        );
     }
 
     @Transactional
     public SwipeBatchResponse submitSwipes(String sessionId, SwipeBatchRequest request) {
-        findSessionOrThrow(sessionId);
+        GroupSession session = findSessionOrThrow(sessionId);
+        if (session.getStatus() == Status.WAITING || session.getStatus() == Status.DONE) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "현재 스와이프를 제출할 수 있는 상태가 아닙니다.");
+        }
         if (request == null || request.participantId() == null || request.participantId().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "participantId는 필수입니다.");
         }
-        if (request.round() != 1 && request.round() != 2) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "round는 1 또는 2만 가능합니다.");
-        }
         if (request.responses() == null || request.responses().isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "스와이프 응답이 비어 있습니다.");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "최소 1개 이상의 응답이 필요합니다.");
         }
 
         String participantId = request.participantId().trim();
         participantRepository.findBySessionIdAndParticipantId(sessionId, participantId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "세션에 참여하지 않은 사용자입니다."));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "세션에 입장하지 않은 참여자입니다."));
 
-        Set<Long> validMenuIds = menuRepository.findAll().stream()
-                .map(Menu::getId)
+        int round = (request.round() <= 0) ? session.getCurrentRound() : request.round();
+        if (round != session.getCurrentRound()) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "현재 진행 중인 라운드(" + session.getCurrentRound() + ")와 일치하지 않습니다."
+            );
+        }
+
+        List<SessionRoundCard> currentCards =
+                roundCardRepository.findBySessionIdAndRoundOrderByCardOrderAsc(sessionId, round);
+        Set<Long> validMenuIds = currentCards.stream()
+                .map(SessionRoundCard::getMenuId)
                 .collect(Collectors.toSet());
 
-        Map<Long, SwipeResponse> existingMap = new HashMap<>();
-        for (SwipeResponse existing : swipeResponseRepository.findBySessionIdAndParticipantId(sessionId, participantId)) {
-            existingMap.put(existing.getMenuId(), existing);
-        }
+        Map<Long, SwipeResponse> existingByMenu = swipeResponseRepository
+                .findBySessionIdAndParticipantId(sessionId, participantId)
+                .stream()
+                .collect(Collectors.toMap(SwipeResponse::getMenuId, r -> r, (a, b) -> b));
 
-        List<SwipeResponse> toSave = new ArrayList<>();
+        int savedCount = 0;
         for (SwipeItem item : request.responses()) {
             if (item == null || item.menuId() == null || !validMenuIds.contains(item.menuId())) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "존재하지 않는 menuId가 포함되어 있습니다.");
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "현재 라운드 카드에 없는 menuId입니다: " + (item == null ? null : item.menuId()));
             }
-            SwipeResponse existing = existingMap.get(item.menuId());
+            SwipeResponse existing = existingByMenu.get(item.menuId());
             if (existing != null) {
-                existing.updateLiked(request.round(), item.liked());
-                toSave.add(existing);
+                existing.updateLiked(round, item.liked());
+                swipeResponseRepository.save(existing);
             } else {
-                SwipeResponse created = new SwipeResponse(sessionId, participantId, item.menuId(), request.round(), item.liked());
-                existingMap.put(item.menuId(), created);
-                toSave.add(created);
+                SwipeResponse created = new SwipeResponse(sessionId, participantId, item.menuId(), round, item.liked());
+                swipeResponseRepository.save(created);
+                existingByMenu.put(item.menuId(), created);
             }
+            savedCount++;
         }
 
-        swipeResponseRepository.saveAll(toSave);
-        return new SwipeBatchResponse(sessionId, participantId, request.round(), toSave.size());
-    }
-
-    @Transactional(readOnly = true)
-    public ResultResponse getResult(String sessionId) {
-        findSessionOrThrow(sessionId);
-        List<SessionParticipant> participants = participantRepository.findBySessionId(sessionId);
-        List<SwipeResponse> responses = swipeResponseRepository.findBySessionId(sessionId);
-
-        if (responses.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "아직 스와이프 응답이 없습니다.");
+        boolean roundAdvanced = false;
+        if (isAllParticipantsDoneForRound(sessionId, round, currentCards.size())) {
+            advanceAfterRound(session);
+            roundAdvanced = true;
         }
 
-        Set<String> restrictedAllergens = collectGroupAllergens(sessionId);
-        List<Menu> allMenus = menuRepository.findAll();
-        Map<Long, Menu> menuById = allMenus.stream().collect(Collectors.toMap(Menu::getId, m -> m));
-
-        Set<String> respondedParticipants = new LinkedHashSet<>();
-        Set<Long> evaluatedMenuIds = new HashSet<>();
-        Set<Long> dislikedMenuIds = new HashSet<>();
-        Map<Long, Set<String>> likesByMenu = new HashMap<>();
-        Map<String, Map<String, Integer>> featureNetByParticipant = new HashMap<>();
-
-        for (SwipeResponse r : responses) {
-            respondedParticipants.add(r.getParticipantId());
-            evaluatedMenuIds.add(r.getMenuId());
-
-            if (r.isLiked()) {
-                likesByMenu.computeIfAbsent(r.getMenuId(), k -> new HashSet<>()).add(r.getParticipantId());
-            } else {
-                dislikedMenuIds.add(r.getMenuId());
-            }
-
-            Menu menu = menuById.get(r.getMenuId());
-            if (menu != null) {
-                Map<String, Integer> featureNet = featureNetByParticipant
-                        .computeIfAbsent(r.getParticipantId(), k -> new HashMap<>());
-                int delta = r.isLiked() ? 1 : -1;
-                for (String feature : extractFeatures(menu)) {
-                    featureNet.merge(feature, delta, Integer::sum);
-                }
-            }
-        }
-
-        int totalParticipants = participants.isEmpty() ? respondedParticipants.size() : participants.size();
-        int respondedCount = respondedParticipants.size();
-
-        Comparator<Menu> fairRankComparator = (a, b) -> {
-            int minA = minParticipantScore(a, respondedParticipants, featureNetByParticipant);
-            int minB = minParticipantScore(b, respondedParticipants, featureNetByParticipant);
-            if (minA != minB) {
-                return Integer.compare(minB, minA);
-            }
-            int sumA = totalParticipantScore(a, respondedParticipants, featureNetByParticipant);
-            int sumB = totalParticipantScore(b, respondedParticipants, featureNetByParticipant);
-            if (sumA != sumB) {
-                return Integer.compare(sumB, sumA);
-            }
-            return Long.compare(a.getId(), b.getId());
-        };
-
-        List<Menu> unanimousMenus = allMenus.stream()
-                .filter(m -> isSafe(m, restrictedAllergens))
-                .filter(m -> evaluatedMenuIds.contains(m.getId()))
-                .filter(m -> !dislikedMenuIds.contains(m.getId()))
-                .filter(m -> likesByMenu.getOrDefault(m.getId(), Set.of()).size() == respondedCount)
-                .sorted(fairRankComparator)
-                .toList();
-
-        if (!unanimousMenus.isEmpty()) {
-            MenuCardDto best = toDto(unanimousMenus.get(0), "전원 O 공통 선호");
-            List<MenuCardDto> alternatives = unanimousMenus.stream()
-                    .skip(1)
-                    .limit(3)
-                    .map(m -> toDto(m, "전원 O 후보"))
-                    .toList();
-            return new ResultResponse(
-                    sessionId,
-                    "UNANIMOUS",
-                    "참여자 전원이 O를 선택한 공통 선호 메뉴를 최저 선호도·총점 순으로 선정했습니다.",
-                    totalParticipants,
-                    respondedCount,
-                    new ArrayList<>(restrictedAllergens),
-                    best,
-                    alternatives
-            );
-        }
-
-        List<Menu> compromiseMenus = allMenus.stream()
-                .filter(m -> isSafe(m, restrictedAllergens))
-                .filter(m -> !evaluatedMenuIds.contains(m.getId()))
-                .sorted(fairRankComparator)
-                .toList();
-
-        if (!compromiseMenus.isEmpty()) {
-            MenuCardDto best = toDto(compromiseMenus.get(0), "미평가 절충안");
-            List<MenuCardDto> alternatives = compromiseMenus.stream()
-                    .skip(1)
-                    .limit(2)
-                    .map(m -> toDto(m, "미평가 절충 후보"))
-                    .toList();
-            return new ResultResponse(
-                    sessionId,
-                    "COMPROMISE",
-                    "전원 O 메뉴가 없어 알레르기·비선호를 피한 미평가 메뉴 중 최저 선호도가 가장 높은 절충안을 제시합니다.",
-                    totalParticipants,
-                    respondedCount,
-                    new ArrayList<>(restrictedAllergens),
-                    best,
-                    alternatives
-            );
-        }
-
-        return new ResultResponse(
+        return new SwipeBatchResponse(
                 sessionId,
-                "NO_MATCH",
-                "알레르기 및 비선호 조건을 모두 만족하는 메뉴가 없습니다. 각자 주문할 수 있는 장소를 탐색해 보세요.",
-                totalParticipants,
-                respondedCount,
-                new ArrayList<>(restrictedAllergens),
-                null,
-                List.of()
+                participantId,
+                round,
+                savedCount,
+                session.getStatus().name(),
+                session.getCurrentRound(),
+                roundAdvanced
         );
     }
 
-    private List<MenuCardDto> selectRound1Cards(String sessionId, List<Menu> safeMenus) {
-        List<Menu> shuffled = new ArrayList<>(safeMenus);
-        Collections.shuffle(shuffled, new Random(sessionId.hashCode()));
+    @Transactional
+    public ResultResponse getResult(String sessionId) {
+        GroupSession session = findSessionOrThrow(sessionId);
+        if (session.getStatus() == Status.WAITING) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "아직 시작되지 않은 세션입니다.");
+        }
 
-        List<Menu> picked = new ArrayList<>();
-        Set<Long> pickedIds = new HashSet<>();
+        EvaluationOutcome outcome = evaluateSession(sessionId);
+        if (session.getStatus() != Status.DONE && outcome.recommendedMenu != null) {
+            session.complete(
+                    outcome.recommendedMenu.getId(),
+                    outcome.searchKeyword,
+                    outcome.matchType,
+                    outcome.recommendedVenueType,
+                    outcome.reason
+            );
+            groupSessionRepository.save(session);
+        }
+
+        MenuCardDto recommendedDto = (outcome.recommendedMenu == null)
+                ? null
+                : toDto(outcome.recommendedMenu, outcome.reason);
+        List<MenuCardDto> alternatives = outcome.alternatives.stream()
+                .map(m -> toDto(m, "후보 메뉴"))
+                .toList();
+
+        return new ResultResponse(
+                sessionId,
+                outcome.matchType,
+                outcome.reason,
+                outcome.searchKeyword,
+                outcome.recommendedVenueType,
+                outcome.matchedMenuNames,
+                outcome.totalParticipants,
+                outcome.respondedParticipants,
+                new ArrayList<>(collectGroupAllergens(sessionId)),
+                recommendedDto,
+                alternatives
+        );
+    }
+
+    // ==================== 라운드 전환 & 카드 고정 ====================
+
+    private void advanceAfterRound(GroupSession session) {
+        String sessionId = session.getSessionId();
+        int finishedRound = session.getCurrentRound();
+
+        // 1라운드(5장) 후에는 무조건 2라운드 진행 (최소 10장)
+        if (finishedRound == 1) {
+            if (generateAndSaveRoundCards(sessionId, 2) > 0) {
+                session.startRound(2);
+                groupSessionRepository.save(session);
+                return;
+            }
+            finalizeSession(session);
+            return;
+        }
+
+        // 2라운드(10장) 후: 확실한 합의(만장일치 또는 DISLIKE 0 + 과반 LIKE)가 있으면 조기 종료, 아니면 3라운드
+        if (finishedRound == 2 && MAX_ROUNDS >= 3) {
+            EvaluationOutcome midOutcome = evaluateSession(sessionId);
+            if (midOutcome.canFinishEarly) {
+                finalizeSession(session, midOutcome);
+                return;
+            }
+            if (generateAndSaveRoundCards(sessionId, 3) > 0) {
+                session.startRound(3);
+                groupSessionRepository.save(session);
+                return;
+            }
+            finalizeSession(session, midOutcome);
+            return;
+        }
+
+        // 3라운드(15장) 후 무조건 종료
+        finalizeSession(session);
+    }
+
+    private void finalizeSession(GroupSession session) {
+        finalizeSession(session, evaluateSession(session.getSessionId()));
+    }
+
+    private void finalizeSession(GroupSession session, EvaluationOutcome outcome) {
+        Long finalMenuId = (outcome.recommendedMenu == null) ? null : outcome.recommendedMenu.getId();
+        session.complete(
+                finalMenuId,
+                outcome.searchKeyword,
+                outcome.matchType,
+                outcome.recommendedVenueType,
+                outcome.reason
+        );
+        groupSessionRepository.save(session);
+    }
+
+    private int generateAndSaveRoundCards(String sessionId, int round) {
+        if (roundCardRepository.existsBySessionIdAndRound(sessionId, round)) {
+            return roundCardRepository.findBySessionIdAndRoundOrderByCardOrderAsc(sessionId, round).size();
+        }
+
+        Set<String> restrictedAllergens = collectGroupAllergens(sessionId);
+        Set<Long> alreadyShownIds = roundCardRepository.findBySessionIdOrderByRoundAscCardOrderAsc(sessionId)
+                .stream()
+                .map(SessionRoundCard::getMenuId)
+                .collect(Collectors.toSet());
+
+        List<Menu> candidates = menuRepository.findAll().stream()
+                .filter(m -> isSafe(m, restrictedAllergens))
+                .filter(m -> !alreadyShownIds.contains(m.getId()))
+                .collect(Collectors.toCollection(ArrayList::new));
+
+        if (candidates.isEmpty()) {
+            return 0;
+        }
+
+        List<SelectedCard> picked = (round == 1)
+                ? selectRound1Cards(candidates)
+                : selectAdaptiveCards(sessionId, candidates, round);
+
+        List<SessionRoundCard> entities = new ArrayList<>();
+        for (int i = 0; i < picked.size(); i++) {
+            SelectedCard c = picked.get(i);
+            entities.add(new SessionRoundCard(sessionId, round, i, c.menu.getId(), c.reason));
+        }
+        roundCardRepository.saveAll(entities);
+        return entities.size();
+    }
+
+    // 1라운드: 5개 카테고리에서 다양하게 랜덤 1개씩 추출
+    private List<SelectedCard> selectRound1Cards(List<Menu> candidates) {
+        List<Menu> shuffled = new ArrayList<>(candidates);
+        Collections.shuffle(shuffled);
+
+        List<SelectedCard> picked = new ArrayList<>();
+        Set<Long> usedIds = new HashSet<>();
         Set<String> coveredFeatures = new HashSet<>();
 
         for (String category : CATEGORIES) {
-            Menu best = shuffled.stream()
-                    .filter(m -> m.getCategory().equals(category))
-                    .filter(m -> !pickedIds.contains(m.getId()))
-                    .max(Comparator.comparingInt(m -> countNewFeatures(m, coveredFeatures)))
-                    .orElse(null);
-
-            if (best != null) {
-                picked.add(best);
-                pickedIds.add(best.getId());
-                coveredFeatures.addAll(extractFeatures(best));
+            Optional<Menu> match = shuffled.stream()
+                    .filter(m -> !usedIds.contains(m.getId()) && category.equals(m.getCategory()))
+                    .max(Comparator.comparingInt(m -> countNewFeatures(m, coveredFeatures)));
+            if (match.isPresent()) {
+                Menu m = match.get();
+                picked.add(new SelectedCard(m, category + " 대표 탐색 카드"));
+                usedIds.add(m.getId());
+                coveredFeatures.addAll(extractFeatures(m));
             }
-        }
-
-        while (picked.size() < 5) {
-            Menu filler = shuffled.stream()
-                    .filter(m -> !pickedIds.contains(m.getId()))
-                    .max(Comparator.comparingInt(m -> countNewFeatures(m, coveredFeatures)))
-                    .orElse(null);
-            if (filler == null) {
+            if (picked.size() == CARDS_PER_ROUND) {
                 break;
             }
-            picked.add(filler);
-            pickedIds.add(filler.getId());
-            coveredFeatures.addAll(extractFeatures(filler));
         }
 
-        return picked.stream()
-                .map(m -> toDto(m, "1차 탐색 (분류별 다양성)"))
-                .toList();
+        for (Menu m : shuffled) {
+            if (picked.size() == CARDS_PER_ROUND) {
+                break;
+            }
+            if (usedIds.add(m.getId())) {
+                picked.add(new SelectedCard(m, "초기 탐색 카드"));
+            }
+        }
+        return picked;
     }
 
-    private List<MenuCardDto> selectRound2Cards(String sessionId, List<Menu> safeMenus) {
-        List<SwipeResponse> round1Responses = swipeResponseRepository.findBySessionIdAndRound(sessionId, 1);
-        if (round1Responses.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "1차 스와이프 응답이 아직 없습니다.");
+    // 탐색/동점판정 공통: X 도배 감쇠 + 태그별 감점 하한(-1.5) 적용된 태그 취향 점수
+    private Map<String, Double> computeFeatureScores(List<SwipeResponse> responses, Map<Long, Menu> allMenuMap) {
+        Map<String, List<SwipeResponse>> byParticipant = responses.stream()
+                .collect(Collectors.groupingBy(SwipeResponse::getParticipantId));
+        Map<String, Double> exploreDislikePenalty = new HashMap<>();
+        for (var entry : byParticipant.entrySet()) {
+            List<SwipeResponse> list = entry.getValue();
+            long dislikes = list.stream().filter(r -> !r.isLiked()).count();
+            double xRate = list.isEmpty() ? 0.0 : (double) dislikes / list.size();
+            exploreDislikePenalty.put(entry.getKey(), 1.0 * (1.0 - xRate * 0.8));
         }
 
-        Map<Long, Menu> menuById = menuRepository.findAll().stream()
-                .collect(Collectors.toMap(Menu::getId, m -> m));
-
-        Set<Long> round1MenuIds = new HashSet<>();
-        Map<Long, Integer> likesByMenu = new HashMap<>();
-        Map<Long, Integer> dislikesByMenu = new HashMap<>();
-        Map<String, Integer> featureNetScore = new HashMap<>();
-
-        for (SwipeResponse r : round1Responses) {
-            round1MenuIds.add(r.getMenuId());
-            if (r.isLiked()) {
-                likesByMenu.merge(r.getMenuId(), 1, Integer::sum);
-            } else {
-                dislikesByMenu.merge(r.getMenuId(), 1, Integer::sum);
-            }
-            Menu menu = menuById.get(r.getMenuId());
-            if (menu != null) {
-                int delta = r.isLiked() ? 1 : -1;
-                for (String feature : extractFeatures(menu)) {
-                    featureNetScore.merge(feature, delta, Integer::sum);
-                }
-            }
-        }
-
-        Set<String> likedFeatures = new HashSet<>();
-        Set<String> dislikedFeatures = new HashSet<>();
-        Map<String, Integer> featureSeenCount = new HashMap<>();
-
-        for (Long menuId : round1MenuIds) {
-            Menu menu = menuById.get(menuId);
+        Map<String, Double> rawScores = new HashMap<>();
+        for (SwipeResponse r : responses) {
+            Menu menu = allMenuMap.get(r.getMenuId());
             if (menu == null) {
                 continue;
             }
-            Set<String> features = extractFeatures(menu);
-            for (String f : features) {
-                featureSeenCount.merge(f, 1, Integer::sum);
-            }
-
-            int likes = likesByMenu.getOrDefault(menuId, 0);
-            int dislikes = dislikesByMenu.getOrDefault(menuId, 0);
-            if (likes > 0 && dislikes == 0) {
-                likedFeatures.addAll(features);
-            }
-            if (dislikes > 0) {
-                dislikedFeatures.addAll(features);
+            double delta = r.isLiked() ? 2.0 : -exploreDislikePenalty.getOrDefault(r.getParticipantId(), 1.0);
+            for (String feature : extractFeatures(menu)) {
+                rawScores.merge(feature, delta, Double::sum);
             }
         }
 
-        if (likedFeatures.isEmpty()) {
-            for (Long menuId : round1MenuIds) {
-                if (likesByMenu.getOrDefault(menuId, 0) > 0 && menuById.containsKey(menuId)) {
-                    likedFeatures.addAll(extractFeatures(menuById.get(menuId)));
+        Map<String, Double> clamped = new HashMap<>();
+        for (var entry : rawScores.entrySet()) {
+            clamped.put(entry.getKey(), Math.max(-1.5, Math.min(6.0, entry.getValue())));
+        }
+        return clamped;
+    }
+
+    // 2~3라운드: 보정된 태그 취향 점수로 미출제 메뉴 중 상위 5장 추출
+    private List<SelectedCard> selectAdaptiveCards(String sessionId, List<Menu> candidates, int round) {
+        List<SwipeResponse> responses = swipeResponseRepository.findBySessionId(sessionId);
+        Map<Long, Menu> allMenuMap = menuRepository.findAll().stream()
+                .collect(Collectors.toMap(Menu::getId, m -> m));
+
+        Map<String, Double> featureScore = computeFeatureScores(responses, allMenuMap);
+
+        // 동점일 때 매번 다양한 메뉴가 나오도록 먼저 셔플
+        List<Menu> pool = new ArrayList<>(candidates);
+        Collections.shuffle(pool);
+
+        List<SelectedCard> picked = new ArrayList<>();
+        Set<Long> usedIds = new HashSet<>();
+        Map<String, Integer> pickedCategoryCount = new HashMap<>();
+
+        while (picked.size() < CARDS_PER_ROUND && usedIds.size() < pool.size()) {
+            Menu best = null;
+            double bestScore = Double.NEGATIVE_INFINITY;
+
+            for (Menu m : pool) {
+                if (usedIds.contains(m.getId())) {
+                    continue;
+                }
+                double tagSum = 0.0;
+                for (String f : extractFeatures(m)) {
+                    tagSum += featureScore.getOrDefault(f, 0.0);
+                }
+                // 같은 카테고리가 한 라운드에 3개 이상 몰리는 것만 약하게 완화
+                int sameCat = pickedCategoryCount.getOrDefault(m.getCategory(), 0);
+                double adjusted = tagSum - (sameCat >= 2 ? 2.5 * (sameCat - 1) : 0.0);
+
+                if (adjusted > bestScore) {
+                    bestScore = adjusted;
+                    best = m;
+                }
+            }
+
+            if (best == null) {
+                break;
+            }
+            usedIds.add(best.getId());
+            pickedCategoryCount.merge(best.getCategory(), 1, Integer::sum);
+            String reason = (round == 2) ? "1라운드 취향 반영 추천" : "누적 취향 기반 결선 추천";
+            picked.add(new SelectedCard(best, reason));
+        }
+
+        return picked;
+    }
+
+    // ==================== 최종 평가 (X 도배 감쇠 + venueTypes 교집합) ====================
+
+    private EvaluationOutcome evaluateSession(String sessionId) {
+        List<SessionParticipant> participants = participantRepository.findBySessionId(sessionId);
+        List<SwipeResponse> responses = swipeResponseRepository.findBySessionId(sessionId);
+        List<SessionRoundCard> shownCards =
+                roundCardRepository.findBySessionIdOrderByRoundAscCardOrderAsc(sessionId);
+
+        Map<Long, Menu> allMenuMap = menuRepository.findAll().stream()
+                .collect(Collectors.toMap(Menu::getId, m -> m));
+
+        List<Menu> exposedMenus = shownCards.stream()
+                .map(rc -> allMenuMap.get(rc.getMenuId()))
+                .filter(m -> m != null)
+                .distinct()
+                .toList();
+
+        Set<String> respondedParticipants = responses.stream()
+                .map(SwipeResponse::getParticipantId)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+
+        if (responses.isEmpty() || exposedMenus.isEmpty()) {
+            Menu fallback = exposedMenus.isEmpty() ? null : exposedMenus.get(0);
+            String kw = (fallback == null) ? "맛집" : fallback.getSearchKeyword();
+            return new EvaluationOutcome(
+                    "NO_MATCH",
+                    "아직 제출된 스와이프 응답이 없습니다.",
+                    kw,
+                    null,
+                    List.of(),
+                    participants.size(),
+                    0,
+                    fallback,
+                    List.of(),
+                    false
+            );
+        }
+
+        // 1) 참여자별 X 비율 계산 -> X 도배자 페널티 감쇠: 2.0 * (1 - xRate * 0.5)
+        Map<String, List<SwipeResponse>> byParticipant = responses.stream()
+                .collect(Collectors.groupingBy(SwipeResponse::getParticipantId));
+        Map<String, Double> dislikePenaltyByParticipant = new HashMap<>();
+        for (var entry : byParticipant.entrySet()) {
+            List<SwipeResponse> list = entry.getValue();
+            long dislikes = list.stream().filter(r -> !r.isLiked()).count();
+            double xRate = list.isEmpty() ? 0.0 : (double) dislikes / list.size();
+            double penalty = 2.0 * (1.0 - xRate * 0.5);
+            dislikePenaltyByParticipant.put(entry.getKey(), penalty);
+        }
+
+        // 2) 노출된 카드 한정 최종 점수 계산 + 동점 시 누적 태그 취향 점수로 정렬
+        Map<String, Double> featureScore = computeFeatureScores(responses, allMenuMap);
+        Map<Long, List<SwipeResponse>> byMenu = responses.stream()
+                .collect(Collectors.groupingBy(SwipeResponse::getMenuId));
+
+        List<MenuScore> scored = new ArrayList<>();
+        for (Menu menu : exposedMenus) {
+            List<SwipeResponse> menuResponses = byMenu.getOrDefault(menu.getId(), List.of());
+            double score = 0.0;
+            int likeCount = 0;
+            int dislikeCount = 0;
+            for (SwipeResponse r : menuResponses) {
+                if (r.isLiked()) {
+                    score += 1.0;
+                    likeCount++;
+                } else {
+                    score -= dislikePenaltyByParticipant.getOrDefault(r.getParticipantId(), 2.0);
+                    dislikeCount++;
+                }
+            }
+            double tagAffinity = 0.0;
+            for (String f : extractFeatures(menu)) {
+                tagAffinity += featureScore.getOrDefault(f, 0.0);
+            }
+            scored.add(new MenuScore(menu, score, likeCount, dislikeCount, tagAffinity));
+        }
+
+        scored.sort(Comparator
+                .comparingDouble(MenuScore::score).reversed()
+                .thenComparingInt(MenuScore::dislikeCount)
+                .thenComparing(Comparator.comparingInt(MenuScore::likeCount).reversed())
+                .thenComparing(Comparator.comparingDouble(MenuScore::tagAffinity).reversed()));
+
+        MenuScore top = scored.get(0);
+        List<Menu> alternatives = scored.stream()
+                .skip(1)
+                .limit(3)
+                .map(MenuScore::menu)
+                .toList();
+
+        int respondedCount = respondedParticipants.size();
+        boolean isUnanimous = respondedCount > 0 && top.likeCount == respondedCount && top.dislikeCount == 0;
+        boolean canFinishEarly = isUnanimous
+                || (respondedCount > 0 && top.dislikeCount == 0 && top.likeCount * 2 > respondedCount);
+
+        // Case A: 전원 만장일치
+        if (isUnanimous) {
+            return new EvaluationOutcome(
+                    "UNANIMOUS",
+                    "참여자 전원(" + respondedCount + "명)이 '" + top.menu.getName() + "'에 좋아요를 눌렀습니다.",
+                    top.menu.getSearchKeyword(),
+                    firstVenueType(top.menu),
+                    List.of(top.menu.getName()),
+                    participants.size(),
+                    respondedCount,
+                    top.menu,
+                    alternatives,
+                    true
+            );
+        }
+
+        // Case B: 취향이 갈렸을 때 -> 참여자별 LIKE 메뉴들의 venueTypes 교집합 탐색 (전원 우선, 없으면 과반)
+        if (respondedCount >= 2) {
+            VenueMatch venueMatch = findCommonVenueType(byParticipant, allMenuMap);
+            if (venueMatch != null) {
+                String joinedMenus = String.join(", ", venueMatch.matchedMenuNames);
+                String scope = (venueMatch.matchedParticipants == venueMatch.totalLikedParticipants)
+                        ? "각자 선택한 메뉴(" + joinedMenus + ")"
+                        : "참여자 " + venueMatch.totalLikedParticipants + "명 중 " + venueMatch.matchedParticipants
+                                + "명이 선택한 메뉴(" + joinedMenus + ")";
+                String reason = scope + "를 함께 즐길 수 있는 '" + venueMatch.venueType + "' 식당을 추천합니다.";
+                return new EvaluationOutcome(
+                        "VENUE_COMPROMISE",
+                        reason,
+                        venueMatch.searchKeyword,
+                        venueMatch.venueType,
+                        venueMatch.matchedMenuNames,
+                        participants.size(),
+                        respondedCount,
+                        top.menu,
+                        alternatives,
+                        canFinishEarly
+                );
+            }
+        }
+
+        // Case C: 단일 최고점 메뉴 폴백
+        String reason = String.format(
+                "가장 높은 그룹 합의 점수를 받은 '%s' (좋아요 %d / 싫어요 %d)을(를) 추천합니다.",
+                top.menu.getName(), top.likeCount, top.dislikeCount
+        );
+        return new EvaluationOutcome(
+                "COMPROMISE",
+                reason,
+                top.menu.getSearchKeyword(),
+                firstVenueType(top.menu),
+                List.of(top.menu.getName()),
+                participants.size(),
+                respondedCount,
+                top.menu,
+                alternatives,
+                canFinishEarly
+        );
+    }
+
+    private String firstVenueType(Menu menu) {
+        if (menu == null) {
+            return null;
+        }
+        List<String> venues = splitCsv(menu.getVenueTypes());
+        return venues.isEmpty() ? menu.getCategory() : venues.get(0);
+    }
+
+    private VenueMatch findCommonVenueType(
+            Map<String, List<SwipeResponse>> byParticipant,
+            Map<Long, Menu> allMenuMap
+    ) {
+        List<Set<String>> participantVenueSets = new ArrayList<>();
+
+        for (List<SwipeResponse> list : byParticipant.values()) {
+            Set<String> venues = new HashSet<>();
+            for (SwipeResponse r : list) {
+                if (!r.isLiked()) {
+                    continue;
+                }
+                Menu menu = allMenuMap.get(r.getMenuId());
+                if (menu == null) {
+                    continue;
+                }
+                venues.addAll(splitCsv(menu.getVenueTypes()));
+            }
+            if (!venues.isEmpty()) {
+                participantVenueSets.add(venues);
+            }
+        }
+
+        int totalLikedParticipants = participantVenueSets.size();
+        if (totalLikedParticipants < 2) {
+            return null;
+        }
+
+        Map<String, Integer> venueCounts = new HashMap<>();
+        for (Set<String> venues : participantVenueSets) {
+            for (String v : venues) {
+                venueCounts.merge(v, 1, Integer::sum);
+            }
+        }
+
+        int maxCount = venueCounts.values().stream().mapToInt(Integer::intValue).max().orElse(0);
+        // 2명이면 2명 전원, 3명이면 2명+, 4명이면 3명+ 이상 겹칠 때만 통합 식당 추천
+        if (maxCount < 2 || maxCount * 2 <= totalLikedParticipants) {
+            return null;
+        }
+
+        String chosenVenue = venueCounts.entrySet().stream()
+                .filter(e -> e.getValue() == maxCount)
+                .map(Map.Entry::getKey)
+                .min(Comparator.comparingInt(v -> {
+                    int idx = VENUE_SPECIFICITY_ORDER.indexOf(v);
+                    return idx == -1 ? Integer.MAX_VALUE : idx;
+                }))
+                .orElse(null);
+
+        if (chosenVenue == null) {
+            return null;
+        }
+
+        List<String> matchedNames = new ArrayList<>();
+        for (List<SwipeResponse> list : byParticipant.values()) {
+            for (SwipeResponse r : list) {
+                if (!r.isLiked()) {
+                    continue;
+                }
+                Menu menu = allMenuMap.get(r.getMenuId());
+                if (menu != null && splitCsv(menu.getVenueTypes()).contains(chosenVenue)) {
+                    if (!matchedNames.contains(menu.getName())) {
+                        matchedNames.add(menu.getName());
+                    }
+                    break;
                 }
             }
         }
 
-        List<Menu> remaining = safeMenus.stream()
-                .filter(m -> !round1MenuIds.contains(m.getId()))
-                .collect(Collectors.toCollection(ArrayList::new));
-        Collections.shuffle(remaining, new Random((sessionId + ":R2").hashCode()));
+        String searchKeyword = VENUE_SEARCH_KEYWORDS.getOrDefault(chosenVenue, chosenVenue);
+        return new VenueMatch(chosenVenue, searchKeyword, matchedNames, maxCount, totalLikedParticipants);
+    }
 
-        Map<Menu, String> picked = new LinkedHashMap<>();
+    // ==================== 헬퍼 메서드 ====================
 
-        // 1) 공통 선호 확장 (2개)
-        for (int i = 0; i < 2; i++) {
-            Menu best = remaining.stream()
-                    .filter(m -> !picked.containsKey(m))
-                    .max(Comparator
-                            .comparingInt((Menu m) -> countOverlap(extractFeatures(m), likedFeatures))
-                            .thenComparingInt(m -> sumFeatureScore(m, featureNetScore)))
-                    .orElse(null);
-            if (best != null) {
-                picked.put(best, "공통 선호 확장");
-            }
+    private SessionStatusResponse buildStatusResponse(GroupSession session) {
+        String sessionId = session.getSessionId();
+        List<SessionParticipant> participants = participantRepository.findBySessionId(sessionId);
+        List<SwipeResponse> allResponses = swipeResponseRepository.findBySessionId(sessionId);
+
+        Map<Integer, Integer> roundCardCounts = new HashMap<>();
+        for (int r = 1; r <= MAX_ROUNDS; r++) {
+            roundCardCounts.put(r, roundCardRepository.findBySessionIdAndRoundOrderByCardOrderAsc(sessionId, r).size());
         }
 
-        // 2) 대조·검증 (2개)
-        for (int i = 0; i < 2; i++) {
-            Menu best = remaining.stream()
-                    .filter(m -> !picked.containsKey(m))
-                    .max(Comparator
-                            .comparingInt((Menu m) -> contrastScore(extractFeatures(m), likedFeatures, dislikedFeatures))
-                            .thenComparingInt(m -> countOverlap(extractFeatures(m), dislikedFeatures)))
-                    .orElse(null);
-            if (best != null) {
-                picked.put(best, "대조·검증");
-            }
+        Map<String, Map<Integer, Long>> countsByParticipantAndRound = new HashMap<>();
+        for (SwipeResponse r : allResponses) {
+            countsByParticipantAndRound
+                    .computeIfAbsent(r.getParticipantId(), k -> new HashMap<>())
+                    .merge(r.getRound(), 1L, Long::sum);
         }
 
-        // 3) 미탐색 특성 (1개)
-        while (picked.size() < 5) {
-            Menu best = remaining.stream()
-                    .filter(m -> !picked.containsKey(m))
-                    .max(Comparator
-                            .comparingInt((Menu m) -> countUnseenFeatures(m, featureSeenCount))
-                            .thenComparingInt(m -> sumFeatureScore(m, featureNetScore)))
-                    .orElse(null);
-            if (best == null) {
-                break;
+        int currentRoundDoneCount = 0;
+        List<ParticipantSummary> summaries = new ArrayList<>();
+        for (SessionParticipant p : participants) {
+            Map<Integer, Long> perRound = countsByParticipantAndRound.getOrDefault(p.getParticipantId(), Map.of());
+            boolean r1Done = isRoundDone(perRound, roundCardCounts, 1);
+            boolean r2Done = isRoundDone(perRound, roundCardCounts, 2);
+            boolean r3Done = isRoundDone(perRound, roundCardCounts, 3);
+
+            boolean currentDone = switch (session.getCurrentRound()) {
+                case 1 -> r1Done;
+                case 2 -> r2Done;
+                case 3 -> r3Done;
+                default -> false;
+            };
+            if (currentDone) {
+                currentRoundDoneCount++;
             }
-            picked.put(best, "미탐색 특성");
+
+            summaries.add(new ParticipantSummary(
+                    p.getParticipantId(),
+                    p.getNickname(),
+                    splitCsv(p.getAllergens()),
+                    p.getParticipantId().equals(session.getHostParticipantId()),
+                    r1Done,
+                    r2Done,
+                    r3Done
+            ));
         }
 
-        return picked.entrySet().stream()
-                .map(entry -> toDto(entry.getKey(), entry.getValue()))
-                .toList();
+        return new SessionStatusResponse(
+                sessionId,
+                session.getStatus().name(),
+                session.getCurrentRound(),
+                session.getHostParticipantId(),
+                participants.size(),
+                currentRoundDoneCount,
+                summaries,
+                session.getFinalMenuId(),
+                session.getFinalSearchKeyword(),
+                session.getMatchType()
+        );
+    }
+
+    private boolean isRoundDone(Map<Integer, Long> perRound, Map<Integer, Integer> roundCardCounts, int round) {
+        int required = roundCardCounts.getOrDefault(round, 0);
+        return required > 0 && perRound.getOrDefault(round, 0L) >= required;
+    }
+
+    private boolean isAllParticipantsDoneForRound(String sessionId, int round, int requiredCards) {
+        if (requiredCards <= 0) {
+            return false;
+        }
+        List<SessionParticipant> participants = participantRepository.findBySessionId(sessionId);
+        if (participants.isEmpty()) {
+            return false;
+        }
+        Map<String, Long> submittedCounts = swipeResponseRepository.findBySessionIdAndRound(sessionId, round)
+                .stream()
+                .collect(Collectors.groupingBy(SwipeResponse::getParticipantId, Collectors.counting()));
+
+        for (SessionParticipant p : participants) {
+            if (submittedCounts.getOrDefault(p.getParticipantId(), 0L) < requiredCards) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void validateHost(GroupSession session, HostActionRequest request) {
+        if (request != null && request.participantId() != null && !request.participantId().isBlank()) {
+            if (!request.participantId().trim().equals(session.getHostParticipantId())) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "방장만 실행할 수 있습니다.");
+            }
+        }
     }
 
     private GroupSession findSessionOrThrow(String sessionId) {
@@ -502,8 +875,8 @@ public class SessionService {
         if (restrictedAllergens.isEmpty()) {
             return true;
         }
-        for (String allergen : splitCsv(menu.getAllergens())) {
-            if (restrictedAllergens.contains(allergen)) {
+        for (String a : splitCsv(menu.getAllergens())) {
+            if (restrictedAllergens.contains(a)) {
                 return false;
             }
         }
@@ -511,15 +884,15 @@ public class SessionService {
     }
 
     private Set<String> extractFeatures(Menu menu) {
-        Set<String> features = new HashSet<>();
-        features.add("CAT:" + menu.getCategory());
-        features.add("CARB:" + menu.getCarbType());
-        features.add("COOK:" + menu.getCooking());
-        for (String taste : splitCsv(menu.getTastes())) {
-            features.add("TASTE:" + taste);
+        Set<String> features = new LinkedHashSet<>();
+        features.add("cat:" + menu.getCategory());
+        features.add("carb:" + menu.getCarbType());
+        features.add("cook:" + menu.getCooking());
+        for (String t : splitCsv(menu.getTastes())) {
+            features.add("taste:" + t);
         }
         for (String ing : splitCsv(menu.getIngredients())) {
-            features.add("ING:" + ing);
+            features.add("ing:" + ing);
         }
         return features;
     }
@@ -534,69 +907,6 @@ public class SessionService {
         return count;
     }
 
-    private int countOverlap(Set<String> a, Set<String> b) {
-        int count = 0;
-        for (String f : a) {
-            if (b.contains(f)) {
-                count++;
-            }
-        }
-        return count;
-    }
-
-    private int contrastScore(Set<String> features, Set<String> liked, Set<String> disliked) {
-        int likeOverlap = countOverlap(features, liked);
-        int dislikeOverlap = countOverlap(features, disliked);
-        int bothBonus = (likeOverlap > 0 && dislikeOverlap > 0) ? 100 : 0;
-        return bothBonus + Math.min(likeOverlap, dislikeOverlap) * 10 + likeOverlap + dislikeOverlap;
-    }
-
-    private int countUnseenFeatures(Menu menu, Map<String, Integer> featureSeenCount) {
-        int count = 0;
-        for (String f : extractFeatures(menu)) {
-            if (featureSeenCount.getOrDefault(f, 0) == 0) {
-                count++;
-            }
-        }
-        return count;
-    }
-
-    private int sumFeatureScore(Menu menu, Map<String, Integer> featureNetScore) {
-        int score = 0;
-        for (String f : extractFeatures(menu)) {
-            score += featureNetScore.getOrDefault(f, 0);
-        }
-        return score;
-    }
-
-    private int minParticipantScore(Menu menu, Set<String> participants, Map<String, Map<String, Integer>> netMap) {
-        Set<String> features = extractFeatures(menu);
-        int min = Integer.MAX_VALUE;
-        for (String pid : participants) {
-            Map<String, Integer> net = netMap.getOrDefault(pid, Map.of());
-            int score = 0;
-            for (String f : features) {
-                score += net.getOrDefault(f, 0);
-            }
-            if (score < min) {
-                min = score;
-            }
-        }
-        return min == Integer.MAX_VALUE ? 0 : min;
-    }
-
-    private int totalParticipantScore(Menu menu, Set<String> participants, Map<String, Map<String, Integer>> netMap) {
-        Set<String> features = extractFeatures(menu);
-        int sum = 0;
-        for (String pid : participants) {
-            Map<String, Integer> net = netMap.getOrDefault(pid, Map.of());
-            for (String f : features) {
-                sum += net.getOrDefault(f, 0);
-            }
-        }
-        return sum;
-    }
-
     private MenuCardDto toDto(Menu menu, String reason) {
         return new MenuCardDto(
                 menu.getId(),
@@ -607,6 +917,8 @@ public class SessionService {
                 splitCsv(menu.getIngredients()),
                 menu.getCooking(),
                 splitCsv(menu.getAllergens()),
+                splitCsv(menu.getVenueTypes()),
+                menu.getSearchKeyword(),
                 menu.getImageUrl(),
                 reason
         );
@@ -627,10 +939,32 @@ public class SessionService {
             return "";
         }
         return values.stream()
-                .filter(Objects::nonNull)
+                .filter(s -> s != null && !s.isBlank())
                 .map(String::trim)
-                .filter(s -> !s.isEmpty())
                 .distinct()
                 .collect(Collectors.joining(","));
+    }
+
+    private record SelectedCard(Menu menu, String reason) {
+    }
+
+    private record MenuScore(Menu menu, double score, int likeCount, int dislikeCount, double tagAffinity) {
+    }
+
+    private record VenueMatch(String venueType, String searchKeyword, List<String> matchedMenuNames, int matchedParticipants, int totalLikedParticipants) {
+    }
+
+    private record EvaluationOutcome(
+            String matchType,
+            String reason,
+            String searchKeyword,
+            String recommendedVenueType,
+            List<String> matchedMenuNames,
+            int totalParticipants,
+            int respondedParticipants,
+            Menu recommendedMenu,
+            List<Menu> alternatives,
+            boolean canFinishEarly
+    ) {
     }
 }

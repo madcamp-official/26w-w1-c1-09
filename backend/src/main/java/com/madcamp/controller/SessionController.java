@@ -1,6 +1,7 @@
 package com.madcamp.controller;
 
 import com.madcamp.dto.SessionDtos.CardsResponse;
+import com.madcamp.dto.SessionDtos.HostActionRequest;
 import com.madcamp.dto.SessionDtos.JoinRequest;
 import com.madcamp.dto.SessionDtos.JoinResponse;
 import com.madcamp.dto.SessionDtos.ResultResponse;
@@ -40,10 +41,26 @@ public class SessionController {
         return sessionService.joinSession(sessionId, request);
     }
 
+    @PostMapping("/{sessionId}/start")
+    public SessionStatusResponse startSession(
+            @PathVariable String sessionId,
+            @RequestBody(required = false) HostActionRequest request
+    ) {
+        return sessionService.startSession(sessionId, request);
+    }
+
+    @PostMapping("/{sessionId}/next")
+    public SessionStatusResponse forceNextRound(
+            @PathVariable String sessionId,
+            @RequestBody(required = false) HostActionRequest request
+    ) {
+        return sessionService.forceNextRound(sessionId, request);
+    }
+
     @GetMapping("/{sessionId}/cards")
     public CardsResponse getCards(
             @PathVariable String sessionId,
-            @RequestParam(defaultValue = "1") int round
+            @RequestParam(required = false) Integer round
     ) {
         return sessionService.getCards(sessionId, round);
     }

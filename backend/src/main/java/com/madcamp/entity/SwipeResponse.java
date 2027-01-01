@@ -32,7 +32,7 @@ public class SwipeResponse {
     @Column(name = "menu_id", nullable = false)
     private Long menuId;
 
-    @Column(name = "swipe_round", nullable = false)
+    @Column(nullable = false)
     private int round;
 
     @Column(nullable = false)

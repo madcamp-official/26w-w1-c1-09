@@ -35,19 +35,25 @@ public class SessionParticipant {
     @Column(nullable = false)
     private String allergens;
 
+    private String userKey;
+
     @Column(nullable = false)
     private LocalDateTime joinedAt;
 
-    public SessionParticipant(String sessionId, String participantId, String nickname, String allergens) {
+    public SessionParticipant(String sessionId, String participantId, String nickname, String allergens, String userKey) {
         this.sessionId = sessionId;
         this.participantId = participantId;
         this.nickname = nickname;
         this.allergens = (allergens == null) ? "" : allergens;
+        this.userKey = (userKey == null || userKey.isBlank()) ? null : userKey.trim();
         this.joinedAt = LocalDateTime.now();
     }
 
-    public void updateInfo(String nickname, String allergens) {
+    public void updateInfo(String nickname, String allergens, String userKey) {
         this.nickname = nickname;
         this.allergens = (allergens == null) ? "" : allergens;
+        if (userKey != null && !userKey.isBlank()) {
+            this.userKey = userKey.trim();
+        }
     }
 }

@@ -34,15 +34,22 @@ public class Menu {
     private String ingredients; // 예: "돼지고기,채소"
 
     @Column(nullable = false)
-    private String cooking;     // 예: "국물", "튀김", "볶음", "구이", "찜", "혼합", "끓이기", "생식"
+    private String cooking;     // 예: "국물", "튀김", "볶음", "구이", "찜", "혼합", "생식"
 
     @Column(nullable = false)
     private String allergens;   // 예: "밀,달걀" (없으면 "")
 
+    @Column(nullable = false)
+    private String venueTypes;  // 예: "일식,경양식,종합분식"
+
+    @Column(nullable = false)
+    private String searchKeyword; // 카카오 로컬 검색용 키워드
+
     private String imageUrl;
 
     public Menu(String name, String category, String carbType, String tastes,
-                String ingredients, String cooking, String allergens, String imageUrl) {
+                String ingredients, String cooking, String allergens,
+                String venueTypes, String searchKeyword, String imageUrl) {
         this.name = name;
         this.category = category;
         this.carbType = carbType;
@@ -50,6 +57,8 @@ public class Menu {
         this.ingredients = ingredients;
         this.cooking = cooking;
         this.allergens = (allergens == null) ? "" : allergens;
+        this.venueTypes = (venueTypes == null || venueTypes.isBlank()) ? category : venueTypes;
+        this.searchKeyword = (searchKeyword == null || searchKeyword.isBlank()) ? name : searchKeyword;
         this.imageUrl = imageUrl;
     }
 }
