@@ -89,6 +89,7 @@ public class SessionService {
     private final MenuRepository menuRepository;
     private final SwipeResponseRepository swipeResponseRepository;
     private final SessionRoundCardRepository roundCardRepository;
+    private final TasteService tasteService;
 
     private static final String ROOM_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private static final int ROOM_CODE_LENGTH = 4;
@@ -301,6 +302,9 @@ public class SessionService {
             }
             savedCount++;
         }
+
+        participantRepository.findBySessionIdAndParticipantId(sessionId, participantId)
+                .ifPresent(p -> tasteService.recordSessionSwipes(p.getUserKey(), request.responses()));
 
         boolean roundAdvanced = false;
         if (isAllParticipantsDoneForRound(sessionId, round, currentCards.size())) {
@@ -540,7 +544,7 @@ public class SessionService {
         }
 
         List<SelectedCard> picked = (round == 1)
-                ? selectRound1Cards(candidates)
+                ? selectRound1Cards(sessionId, candidates)
                 : selectAdaptiveCards(sessionId, candidates, round);
 
         List<SessionRoundCard> entities = new ArrayList<>();
@@ -552,34 +556,75 @@ public class SessionService {
         return entities.size();
     }
 
-    // 1라운드: 5개 카테고리에서 다양하게 랜덤 1개씩 추출
-    private List<SelectedCard> selectRound1Cards(List<Menu> candidates) {
+    // 1라운드: 누적 취향(n >= 5)이 있으면 취향 상위 3장 + 신규 탐색 2장, 없으면 5개 카테고리 탐색
+    private List<SelectedCard> selectRound1Cards(String sessionId, List<Menu> candidates) {
+        List<SessionParticipant> participants = participantRepository.findBySessionId(sessionId);
+        List<String> userKeys = participants.stream().map(SessionParticipant::getUserKey).toList();
+        Map<Long, Menu> allMenuMap = menuRepository.findAll().stream()
+                .collect(Collectors.toMap(Menu::getId, m -> m));
+        TasteService.GroupPastProfile past = tasteService.buildGroupPastProfile(userKeys, allMenuMap);
+        Map<Long, long[]> globalFeedback = tasteService.loadGlobalFeedbackMap();
+
         List<Menu> shuffled = new ArrayList<>(candidates);
         Collections.shuffle(shuffled);
 
         List<SelectedCard> picked = new ArrayList<>();
         Set<Long> usedIds = new HashSet<>();
         Set<String> coveredFeatures = new HashSet<>();
+        Map<String, Integer> pickedCategoryCount = new HashMap<>();
+
+        if (past.avgPastSwipes() >= TasteService.PERSONALIZED_MIN_SWIPES) {
+            int tasteQuota = Math.min(3, Math.min(CARDS_PER_ROUND, shuffled.size()));
+            while (picked.size() < tasteQuota) {
+                Menu best = null;
+                double bestScore = Double.NEGATIVE_INFINITY;
+                for (Menu m : shuffled) {
+                    if (usedIds.contains(m.getId())) continue;
+                    double base = tasteService.scoreMenu(m, past.avgPastSwipes(), 0, Map.of(), past.featureScores(), null, globalFeedback);
+                    int sameCat = pickedCategoryCount.getOrDefault(m.getCategory(), 0);
+                    double adjusted = base - (sameCat >= 2 ? 0.35 * (sameCat - 1) : 0.0);
+                    if (adjusted > bestScore) {
+                        bestScore = adjusted;
+                        best = m;
+                    }
+                }
+                if (best == null) break;
+                usedIds.add(best.getId());
+                pickedCategoryCount.merge(best.getCategory(), 1, Integer::sum);
+                coveredFeatures.addAll(extractFeatures(best));
+                picked.add(new SelectedCard(best, "이전 취향 반영 추천"));
+            }
+
+            while (picked.size() < CARDS_PER_ROUND && usedIds.size() < shuffled.size()) {
+                Menu best = shuffled.stream()
+                        .filter(m -> !usedIds.contains(m.getId()))
+                        .max(Comparator.comparingInt((Menu m) -> countNewFeatures(m, coveredFeatures))
+                                .thenComparingDouble(m -> tasteService.scoreMenu(m, 0, 0, Map.of(), Map.of(), null, globalFeedback)))
+                        .orElse(null);
+                if (best == null) break;
+                usedIds.add(best.getId());
+                coveredFeatures.addAll(extractFeatures(best));
+                picked.add(new SelectedCard(best, "새로운 취향 탐색 카드"));
+            }
+            return picked;
+        }
 
         for (String category : CATEGORIES) {
             Optional<Menu> match = shuffled.stream()
                     .filter(m -> !usedIds.contains(m.getId()) && category.equals(m.getCategory()))
-                    .max(Comparator.comparingInt(m -> countNewFeatures(m, coveredFeatures)));
+                    .max(Comparator.comparingInt((Menu m) -> countNewFeatures(m, coveredFeatures))
+                            .thenComparingDouble(m -> tasteService.scoreMenu(m, 0, 0, Map.of(), Map.of(), null, globalFeedback)));
             if (match.isPresent()) {
                 Menu m = match.get();
                 picked.add(new SelectedCard(m, category + " 대표 탐색 카드"));
                 usedIds.add(m.getId());
                 coveredFeatures.addAll(extractFeatures(m));
             }
-            if (picked.size() == CARDS_PER_ROUND) {
-                break;
-            }
+            if (picked.size() == CARDS_PER_ROUND) break;
         }
 
         for (Menu m : shuffled) {
-            if (picked.size() == CARDS_PER_ROUND) {
-                break;
-            }
+            if (picked.size() == CARDS_PER_ROUND) break;
             if (usedIds.add(m.getId())) {
                 picked.add(new SelectedCard(m, "초기 탐색 카드"));
             }
@@ -602,9 +647,7 @@ public class SessionService {
         Map<String, Double> rawScores = new HashMap<>();
         for (SwipeResponse r : responses) {
             Menu menu = allMenuMap.get(r.getMenuId());
-            if (menu == null) {
-                continue;
-            }
+            if (menu == null) continue;
             double delta = r.isLiked() ? 2.0 : -exploreDislikePenalty.getOrDefault(r.getParticipantId(), 1.0);
             for (String feature : extractFeatures(menu)) {
                 rawScores.merge(feature, delta, Double::sum);
@@ -618,15 +661,32 @@ public class SessionService {
         return clamped;
     }
 
-    // 2~3라운드: 보정된 태그 취향 점수로 미출제 메뉴 중 상위 5장 추출
+    private Map<String, Double> normalizeNowScores(Map<String, Double> rawClamped) {
+        Map<String, Double> norm = new HashMap<>();
+        for (var entry : rawClamped.entrySet()) {
+            double v = entry.getValue();
+            double scaled = (v >= 0.0) ? Math.min(1.0, v / 4.0) : Math.max(-1.0, v / 1.5);
+            norm.put(entry.getKey(), scaled);
+        }
+        return norm;
+    }
+
+    // 2~3라운드: 하이브리드 점수(S_base + S_now + S_past + S_time)로 미출제 메뉴 중 상위 5장 추출
     private List<SelectedCard> selectAdaptiveCards(String sessionId, List<Menu> candidates, int round) {
         List<SwipeResponse> responses = swipeResponseRepository.findBySessionId(sessionId);
+        List<SessionParticipant> participants = participantRepository.findBySessionId(sessionId);
         Map<Long, Menu> allMenuMap = menuRepository.findAll().stream()
                 .collect(Collectors.toMap(Menu::getId, m -> m));
 
-        Map<String, Double> featureScore = computeFeatureScores(responses, allMenuMap);
+        Map<String, Double> nowNorm = normalizeNowScores(computeFeatureScores(responses, allMenuMap));
+        List<String> userKeys = participants.stream().map(SessionParticipant::getUserKey).toList();
+        TasteService.GroupPastProfile past = tasteService.buildGroupPastProfile(userKeys, allMenuMap);
+        Map<Long, long[]> globalFeedback = tasteService.loadGlobalFeedbackMap();
 
-        // 동점일 때 매번 다양한 메뉴가 나오도록 먼저 셔플
+        int responderCount = Math.max(1, (int) responses.stream()
+                .map(SwipeResponse::getParticipantId).distinct().count());
+        int currentSwipesPerUser = responses.size() / responderCount;
+
         List<Menu> pool = new ArrayList<>(candidates);
         Collections.shuffle(pool);
 
@@ -639,29 +699,24 @@ public class SessionService {
             double bestScore = Double.NEGATIVE_INFINITY;
 
             for (Menu m : pool) {
-                if (usedIds.contains(m.getId())) {
-                    continue;
-                }
-                double tagSum = 0.0;
-                for (String f : extractFeatures(m)) {
-                    tagSum += featureScore.getOrDefault(f, 0.0);
-                }
-                // 같은 카테고리가 한 라운드에 3개 이상 몰리는 것만 약하게 완화
+                if (usedIds.contains(m.getId())) continue;
+                double score = tasteService.scoreMenu(
+                        m, past.avgPastSwipes(), currentSwipesPerUser, nowNorm, past.featureScores(), null, globalFeedback
+                );
                 int sameCat = pickedCategoryCount.getOrDefault(m.getCategory(), 0);
-                double adjusted = tagSum - (sameCat >= 2 ? 2.5 * (sameCat - 1) : 0.0);
-
+                double adjusted = score - (sameCat >= 2 ? 0.35 * (sameCat - 1) : 0.0);
                 if (adjusted > bestScore) {
                     bestScore = adjusted;
                     best = m;
                 }
             }
 
-            if (best == null) {
-                break;
-            }
+            if (best == null) break;
             usedIds.add(best.getId());
             pickedCategoryCount.merge(best.getCategory(), 1, Integer::sum);
-            String reason = (round == 2) ? "1라운드 취향 반영 추천" : "누적 취향 기반 결선 추천";
+            String reason = (past.avgPastSwipes() >= TasteService.PERSONALIZED_MIN_SWIPES)
+                    ? "이전·현재 취향 통합 추천"
+                    : ((round == 2) ? "1라운드 취향 반영 추천" : "누적 취향 기반 결선 추천");
             picked.add(new SelectedCard(best, reason));
         }
 
