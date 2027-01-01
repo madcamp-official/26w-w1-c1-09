@@ -217,3 +217,87 @@ GET /api/menus: 전체 시드 메뉴 목록 조회 (40개)
 GET /api/health: 서버 헬스 체크
 
 GET /api/ping: 서버 응답 확인
+
+## 최근 백엔드 업데이트 및 API 변경 사항
+
+### 1. 주변 식당 검색 API (`POST /api/sessions/{sessionId}/restaurants`)
+기존 출발 위치 문자열(`location`) 방식에 더해, 브라우저 Geolocation 등에서 받은 **현재 위치 좌표(`lat`, `lng`) 직접 검색**을 지원합니다.
+
+#### Request Body
+`location` 또는 `lat`/`lng` 중 하나는 반드시 포함해야 합니다. 둘 다 전달되면 좌표를 우선 사용하며, `location` 값은 응답 `origin`의 표시 라벨로 사용됩니다.
+
+| 필드 | 타입 | 필수 여부 | 설명 |
+|---|---|---|---|
+| `location` | `string` | 조건부 필수 | 출발 위치 문자열 (예: `"KAIST"`, `"대전 유성구 대학로 291"`). `lat`/`lng` 미입력 시 필수 |
+| `lat` | `number` | 조건부 필수 | 현재 위치 위도 (`-90.0` ~ `90.0`). `lng`와 반드시 함께 전달 |
+| `lng` | `number` | 조건부 필수 | 현재 위치 경도 (`-180.0` ~ `180.0`). `lat`와 반드시 함께 전달 |
+| `radiusMeters` | `number` | 선택 | 검색 반경(m). 기본값 `1000` (허용 범위: `100` ~ `20000`) |
+| `menuName` | `string` | 선택 | 검색할 메뉴명. 생략 시 세션 최종 추천 메뉴(`searchKeyword` 우선) 자동 사용 |
+| `sort` | `string` | 선택 | 정렬 기준. `"accuracy"`(기본값) 또는 `"distance"` |
+
+#### Request 예시 (현재 위치 좌표 사용)
+```json
+{
+  "lat": 36.3721,
+  "lng": 127.3604,
+  "radiusMeters": 1000,
+  "menuName": "짬뽕",
+  "sort": "distance"
+}
+```
+
+#### Response (`origin` 필드 동작)
+좌표(`lat`, `lng`)로 요청 시 카카오 지오코딩을 생략하고 입력 좌표를 그대로 사용합니다. `location`을 함께 보내지 않은 경우 `inputQuery`, `placeName`, `addressName`은 `"현재 위치"`로 내려옵니다.
+
+```json
+{
+  "sessionId": "86NN",
+  "menuName": "짬뽕",
+  "radiusMeters": 1000,
+  "sort": "accuracy",
+  "origin": {
+    "inputQuery": "현재 위치",
+    "placeName": "현재 위치",
+    "addressName": "현재 위치",
+    "lat": 36.3721,
+    "lng": 127.3604
+  },
+  "count": 5,
+  "restaurants": [
+    {
+      "id": "625543528",
+      "name": "웰차이 카이스트점",
+      "category": "음식점 > 중식 > 중국요리",
+      "address": "대전 유성구 구성동 23",
+      "roadAddress": "대전 유성구 대학로 291",
+      "phone": "042-350-0867",
+      "distanceMeters": 398,
+      "lat": 36.3738882018781,
+      "lng": 127.359703756574,
+      "placeUrl": "[http://place.map.kakao.com/625543528](http://place.map.kakao.com/625543528)"
+    }
+  ]
+}
+```
+
+#### 주요 에러 응답
+- `400 Bad Request`: 요청 본문 누락 / `lat`·`lng` 중 하나만 전달 / `location`과 `lat`/`lng` 모두 누락 / 위도·경도 범위 초과 / `radiusMeters` 범위(`100`~`20000`) 초과 / `sort` 값 오류
+- `404 Not Found`: 존재하지 않는 `sessionId`
+- `503 Service Unavailable`: 서버 `KAKAO_REST_API_KEY` 환경 변수 미설정
+
+---
+
+### 2. 세션 결과 조회 API (`GET /api/sessions/{sessionId}/result`)
+- `recommendedMenu`와 `alternatives` 배열의 각 메뉴 카드(`MenuCardDto`)에 해당 메뉴가 추천된 사유인 `selectionReason` 필드가 포함됩니다.
+- **1인 모드(응답 참여자 1명 이하) 추천 사유 문구 분기 적용:**
+  - `UNANIMOUS` (좋아요 1위): `"'<메뉴명>'에 좋아요를 눌렀습니다."`
+  - `COMPROMISE` (취향 기반 폴백): `"선택하신 취향을 바탕으로 가장 잘 맞는 '<메뉴명>'을(를) 추천합니다."`
+  - `alternatives` (대안 후보, 최대 3개): 좋아요한 메뉴는 `"'<메뉴명>'에 좋아요를 눌렀습니다."`, 그 외는 `"선택하신 취향을 바탕으로 추천하는 차선 메뉴입니다."`
+
+---
+
+### 3. 서버 운영 및 DB 영속화
+- **H2 파일 DB 전환:** 기존 인메모리 DB(`jdbc:h2:mem:testdb`)에서 파일 DB(`${SPRING_DATASOURCE_URL:jdbc:h2:file:./data/picknic}`)로 변경하여, 백엔드 서버 재시작 시에도 세션 및 메뉴 데이터가 초기화되지 않고 유지됩니다.
+- **VM 저장 경로:** `/opt/madcamp/data/picknic.mv.db` (`ubuntu` 계정 소유)
+- **로컬 개발 참고:** 로컬 실행 시 `backend/data/` 하위에 DB 파일이 생성되며, `.gitignore`에 제외 처리되어 있습니다.
+- **자동 복구:** `madcamp-backend.service`에 `Restart=on-failure` (`RestartSec=5`)가 적용되어 비정상 종료 시 자동 재기동됩니다.
