@@ -324,7 +324,7 @@ public class SessionService {
                 ? null
                 : toDto(outcome.recommendedMenu, outcome.reason);
         List<MenuCardDto> alternatives = outcome.alternatives.stream()
-                .map(m -> toDto(m, "후보 메뉴"))
+                .map(c -> toDto(c.menu, c.reason))
                 .toList();
 
         return new ResultResponse(
@@ -627,14 +627,15 @@ public class SessionService {
                 .thenComparing(Comparator.comparingInt(MenuScore::likeCount).reversed())
                 .thenComparing(Comparator.comparingDouble(MenuScore::tagAffinity).reversed()));
 
+ 
+        int respondedCount = respondedParticipants.size();
         MenuScore top = scored.get(0);
-        List<Menu> alternatives = scored.stream()
+        List<SelectedCard> alternatives = scored.stream()
                 .skip(1)
                 .limit(3)
-                .map(MenuScore::menu)
+                .map(ms -> new SelectedCard(ms.menu, buildAlternativeReason(ms, respondedCount)))
                 .toList();
 
-        int respondedCount = respondedParticipants.size();
         boolean isUnanimous = respondedCount > 0 && top.likeCount == respondedCount && top.dislikeCount == 0;
         boolean canFinishEarly = isUnanimous
                 || (respondedCount > 0 && top.dislikeCount == 0 && top.likeCount * 2 > respondedCount);
@@ -696,6 +697,29 @@ public class SessionService {
                 top.menu,
                 alternatives,
                 canFinishEarly
+        );
+    }
+
+    private String buildAlternativeReason(MenuScore ms, int respondedCount) {
+        String name = ms.menu.getName();
+        if (respondedCount <= 1) {
+            if (ms.likeCount > 0) {
+                return "'" + name + "'에 좋아요를 눌렀습니다.";
+            }
+            return "선택하신 취향을 바탕으로 추천하는 차선 메뉴입니다.";
+        }
+        if (ms.likeCount == respondedCount && ms.dislikeCount == 0) {
+            return "참여자 전원(" + respondedCount + "명)이 '" + name + "'에 좋아요를 눌렀습니다.";
+        }
+        if (ms.likeCount > 0) {
+            return String.format(
+                    "참여자 %d명 중 %d명이 '%s'에 좋아요를 눌렀습니다. (싫어요 %d명)",
+                    respondedCount, ms.likeCount, name, ms.dislikeCount
+            );
+        }
+        return String.format(
+                "좋아요는 없었지만 그룹 취향 점수가 높은 차선 후보입니다. (싫어요 %d명)",
+                ms.dislikeCount
         );
     }
 
@@ -981,7 +1005,7 @@ public class SessionService {
             int totalParticipants,
             int respondedParticipants,
             Menu recommendedMenu,
-            List<Menu> alternatives,
+            List<SelectedCard> alternatives,
             boolean canFinishEarly
     ) {
     }
