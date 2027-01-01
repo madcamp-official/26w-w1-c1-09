@@ -642,9 +642,12 @@ public class SessionService {
 
         // Case A: 전원 만장일치
         if (isUnanimous) {
+            String reason = (respondedCount <= 1)
+                    ? "'" + top.menu.getName() + "'에 좋아요를 눌렀습니다."
+                    : "참여자 전원(" + respondedCount + "명)이 '" + top.menu.getName() + "'에 좋아요를 눌렀습니다.";
             return new EvaluationOutcome(
                     "UNANIMOUS",
-                    "참여자 전원(" + respondedCount + "명)이 '" + top.menu.getName() + "'에 좋아요를 눌렀습니다.",
+                    reason,
                     top.menu.getSearchKeyword(),
                     firstVenueType(top.menu),
                     List.of(top.menu.getName()),
@@ -682,10 +685,12 @@ public class SessionService {
         }
 
         // Case C: 단일 최고점 메뉴 폴백
-        String reason = String.format(
-                "가장 높은 그룹 합의 점수를 받은 '%s' (좋아요 %d / 싫어요 %d)을(를) 추천합니다.",
-                top.menu.getName(), top.likeCount, top.dislikeCount
-        );
+        String reason = (respondedCount <= 1)
+                ? "선택하신 취향을 바탕으로 가장 잘 맞는 '" + top.menu.getName() + "'을(를) 추천합니다."
+                : String.format(
+                        "가장 높은 그룹 합의 점수를 받은 '%s' (좋아요 %d / 싫어요 %d)을(를) 추천합니다.",
+                        top.menu.getName(), top.likeCount, top.dislikeCount
+                );
         return new EvaluationOutcome(
                 "COMPROMISE",
                 reason,
