@@ -25,6 +25,7 @@ export interface Participant {
 }
 export interface SessionStatus {
   sessionId: string;
+  inviteCode: string | null;
   status: "WAITING" | "ROUND1" | "ROUND2" | "ROUND3" | "DONE";
   currentRound: number;
   hostParticipantId: string;
@@ -143,9 +144,13 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
   return response.json() as Promise<T>;
 }
 const path = (id: string) =>
-  "/sessions/" + encodeURIComponent(id.trim().toUpperCase());
+  "/sessions/" + encodeURIComponent(id.trim());
+
 export const api = {
-  create: () => request<{ sessionId: string; status: string }>("/sessions", {}),
+  create: () =>
+    request<{ sessionId: string; inviteCode: string; status: string }>("/sessions", {}),
+  byCode: (code: string) =>
+    request<SessionStatus>("/sessions/code/" + encodeURIComponent(code.trim().toUpperCase())),
   status: (id: string) => request<SessionStatus>(path(id)),
   join: (
     id: string,

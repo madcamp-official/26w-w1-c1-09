@@ -22,6 +22,8 @@ public class GroupSession {
 
     @Id
     private String sessionId;
+    @Column(unique = true)
+    private String inviteCode;
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
@@ -50,8 +52,9 @@ public class GroupSession {
     @Column(nullable = false)
     private LocalDateTime createdAt;
 
-    public GroupSession(String sessionId) {
+    public GroupSession(String sessionId, String inviteCode) {
         this.sessionId = sessionId;
+        this.inviteCode = inviteCode;
         this.status = Status.WAITING;
         this.currentRound = 0;
         this.createdAt = LocalDateTime.now();
@@ -80,6 +83,7 @@ public class GroupSession {
         this.recommendedVenueType = recommendedVenueType;
         this.recommendationReason = recommendationReason;
         this.status = Status.DONE;
+        this.inviteCode = null; // 종료 시 4자리 코드 회수
     }
 
     public void configure(String query, Double lat, Double lng, int radius) {

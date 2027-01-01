@@ -9,6 +9,7 @@ public final class SessionDtos {
 
     public record SessionCreateResponse(
             String sessionId,
+            String inviteCode,
             String status
     ) {
     }
@@ -57,6 +58,7 @@ public final class SessionDtos {
 
     public record SessionStatusResponse(
             String sessionId,
+            String inviteCode,
             String status,
             int currentRound,
             String hostParticipantId,

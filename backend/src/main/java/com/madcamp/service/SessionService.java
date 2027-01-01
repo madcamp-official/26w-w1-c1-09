@@ -95,10 +95,15 @@ public class SessionService {
 
     @Transactional
     public SessionCreateResponse createSession() {
-        String sessionId = generateUniqueRoomCode();
-        GroupSession session = new GroupSession(sessionId);
+        String sessionId = UUID.randomUUID().toString();
+        String inviteCode = generateUniqueRoomCode();
+        GroupSession session = new GroupSession(sessionId, inviteCode);
         groupSessionRepository.save(session);
-        return new SessionCreateResponse(session.getSessionId(), session.getStatus().name());
+        return new SessionCreateResponse(
+                session.getSessionId(),
+                session.getInviteCode(),
+                session.getStatus().name()
+        );
     }
 
     private String generateUniqueRoomCode() {
@@ -109,7 +114,7 @@ public class SessionService {
                 sb.append(ROOM_CODE_CHARS.charAt(random.nextInt(ROOM_CODE_CHARS.length())));
             }
             String candidate = sb.toString();
-            if (!groupSessionRepository.existsById(candidate)) {
+            if (!groupSessionRepository.existsByInviteCode(candidate)) {
                 return candidate;
             }
         }
@@ -185,6 +190,14 @@ public class SessionService {
         session.startRound(1);
         groupSessionRepository.save(session);
 
+        return buildStatusResponse(session);
+    }
+    
+    @Transactional(readOnly = true)
+    public SessionStatusResponse getSessionByInviteCode(String inviteCode) {
+        String normalized = (inviteCode == null) ? "" : inviteCode.trim().toUpperCase();
+        GroupSession session = groupSessionRepository.findByInviteCode(normalized)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "종료되었거나 존재하지 않는 방 코드입니다."));
         return buildStatusResponse(session);
     }
 
@@ -972,7 +985,8 @@ public class SessionService {
         }
 
         return new SessionStatusResponse(
-                sessionId,
+                session.getSessionId(),
+                session.getInviteCode(),
                 session.getStatus().name(),
                 session.getCurrentRound(),
                 session.getHostParticipantId(),

@@ -52,7 +52,6 @@ type Stage =
 const getCode = () =>
   (new URLSearchParams(location.search).get("room") || "").trim().toUpperCase();
 const firstCode = getCode();
-const saved = firstCode ? getRoom(firstCode) : null;
 const validCode = (code: string) => /^[A-HJ-NP-Z2-9]{4}$/.test(code);
 const formatRadius = (radius: number) =>
   radius < 1000 ? radius + "m" : radius / 1000 + "km";
@@ -70,20 +69,16 @@ function setRoomUrl(code: string) {
 }
 
 function App() {
-  const [stage, setStage] = useState<Stage>(
-    firstCode ? (saved ? "lobby" : "join") : "home",
-  );
-  const [mode, setMode] = useState<"group" | "solo">(saved?.mode || "group");
-  const [room, setRoom] = useState(firstCode);
-  const [identity, setIdentity] = useState<Identity | null>(
-    saved?.identity || null,
-  );
+  const [stage, setStage] = useState<Stage>("home");
+  const [mode, setMode] = useState<"group" | "solo">("group");
+  const [room, setRoom] = useState("");
+  const [identity, setIdentity] = useState<Identity | null>(null);
   const [status, setStatus] = useState<SessionStatus | null>(null);
-  const [nickname, setNickname] = useState(saved?.identity.nickname || "");
-  const [allergens, setAllergens] = useState<string[]>(saved?.identity.allergens || []);
+  const [nickname, setNickname] = useState("");
+  const [allergens, setAllergens] = useState<string[]>([]);
   const [restriction, setRestriction] = useState("");
-  const [locationQuery, setLocationQuery] = useState(saved?.location || "");
-  const [radius, setRadius] = useState(saved?.radius || 1000);
+  const [locationQuery, setLocationQuery] = useState("");
+  const [radius, setRadius] = useState(1000);
   const [distanceChoice, setDistanceChoice] = useState<number | null>(null);
   const [origin, setOrigin] = useState<Origin | null>(null);
   const [cards, setCards] = useState<MenuCard[]>([]);
@@ -154,10 +149,11 @@ function App() {
     selectedMode: "solo" | "group",
     query = locationQuery,
     distance = radius,
+    inviteCode?: string | null,
   ) {
     setIdentity(data);
     setRoom(data.sessionId);
-    setRoomUrl(data.sessionId);
+    if (inviteCode !== undefined) setRoomUrl(inviteCode || "");
     saveRoom({
       identity: data,
       mode: selectedMode,
@@ -188,12 +184,13 @@ function App() {
   function startSolo() { void action(() => newSession("solo")); }
   async function openInvite(code: string) {
     if (!validCode(code)) throw Error("올바른 4자리 방 코드를 입력해 주세요.");
-    const state = await api.status(code);
-    const existing = getRoom(code);
+      const state = await api.byCode(code);
+      const sid = state.sessionId;
+      const existing = getRoom(sid);
     if (state.status !== "WAITING" && !existing)
       throw Error("이미 시작된 방이에요.");
-    setRoom(code);
-    setRoomUrl(code);
+    setRoom(sid);
+    setRoomUrl(state.inviteCode || "");
     setStatus(state);
     setMode(existing?.mode || "group");
     if (existing) {
@@ -207,20 +204,41 @@ function App() {
       setIdentity(null);
       go("join");
     }
-  }
+}
   async function submitAllergy() {
     const name = nickname.trim();
     if (!name) throw Error("닉네임을 입력해 주세요.");
-    const code = room || (await api.create()).sessionId;
-    const data = await api.join(code, {
-      participantId: identity?.participantId, nickname: name,
+    let sid = room;
+    let code = status?.inviteCode || "";
+    if (!sid) {
+      const created = await api.create();
+      sid = created.sessionId;
+      code = created.inviteCode;
+    }
+    const data = await api.join(sid, {
+      participantId: identity?.participantId,
+      nickname: name,
       allergens: allRestrictions(),
     });
-    storeIdentity(data, mode);
-    setStatus(await api.status(code));
+    const nextStatus = await api.status(sid);
+    storeIdentity(data, mode, locationQuery, radius, nextStatus.inviteCode ?? code);
+    setStatus(nextStatus);
     if (data.isHost) go("location");
     else go("lobby");
   }
+  useEffect(() => {
+    if (!firstCode) return;
+    void action(async () => {
+      try {
+        await openInvite(firstCode);
+      } catch (e) {
+          setRoomUrl("");
+          throw e;
+        }
+      });
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Poll only active gameplay/lobby routes. Never call result before DONE: server may finalize early.
   useEffect(() => {
     if (!room || !["join", "lobby", "swipe", "wait", "compromise", "no-match"].includes(stage))
@@ -412,7 +430,7 @@ function App() {
       const created = await api.create();
       const data = await api.join(created.sessionId, { nickname: nickname || "나", allergens: allRestrictions() });
       setMode("solo");
-      storeIdentity(data, "solo", locationQuery, distance);
+      storeIdentity(data, "solo", locationQuery, distance, created.inviteCode);
       await search(distance, chosen?.searchKeyword, chosen, created.sessionId);
     }
   }
@@ -535,11 +553,21 @@ function App() {
         <div className="summary-stack"><div><p>출발 위치</p><strong>{locationQuery}</strong></div><div><p>알러지 재료</p><strong>{allRestrictions().join(", ") || "없음"}</strong></div><div><p>닉네임</p><strong>{nickname}</strong></div></div>
         <div className="actions"><Button disabled={busy || distanceChoice === null} onClick={() => void action(confirmDistance)}>다음으로</Button></div>
       </>}
-      {stage === "lobby" && <>
+    {stage === "lobby" && (() => {
+      const displayCode = status?.inviteCode || "";
+      return <>
         {backHome}
         <h1 className="room-title">친구를 초대하세요!</h1>
-        <div className="code-grid" aria-label={"방 코드 " + room}>{room.split("").map((letter,i) => <span key={i}>{letter}</span>)}</div>
-        <Button variant="blue-outline" onClick={() => void copy(room, "방 코드")}>방 코드 복사하기</Button>
+        <div className="code-grid" aria-label={"방 코드 " + displayCode}>
+        {displayCode.split("").map((letter, i) => <span key={i}>{letter}</span>)}
+      </div>
+      <Button
+        variant="blue-outline"
+        disabled={!displayCode}
+        onClick={() => void copy(displayCode, "방 코드")}
+      >
+        방 코드 복사하기
+      </Button>
         {copied && <p className="muted small center" role="status">{copied}</p>}
         <div className="list-heading"><h3>함께할 친구들</h3><span>총 {status?.participantCount ?? 0}명 참여 중</span></div>
         <div className="row-list">{status?.participants.map(p => <div className={"row member " + (p.isHost ? "host" : "")} key={p.participantId}>
@@ -550,7 +578,8 @@ function App() {
           <p className="muted small center">친구들이 모두 모이면 시작해 주세요.</p>
           <Button disabled={busy} onClick={() => void action(async () => setStatus(await api.start(room,identity.participantId)))}>함께 시작하기</Button>
         </> : <p className="muted small center">방장이 시작하면 자동으로 넘어가요.</p>}</div>
-      </>}
+      </>;
+      })()}
       {stage === "swipe" && card && <>
         <div className="progress" aria-label={cardIndex + 1 + "/" + cards.length}>
           {cards.map((c,i) => <span key={c.id} className={i < cardIndex ? "filled" : i === cardIndex && drag ? (drag > 0 ? "liking" : "disliking") : ""} />)}
