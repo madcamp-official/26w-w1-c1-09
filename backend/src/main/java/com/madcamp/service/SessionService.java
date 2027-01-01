@@ -87,12 +87,30 @@ public class SessionService {
     private final SwipeResponseRepository swipeResponseRepository;
     private final SessionRoundCardRepository roundCardRepository;
 
+    private static final String ROOM_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    private static final int ROOM_CODE_LENGTH = 4;
+
     @Transactional
     public SessionCreateResponse createSession() {
-        String sessionId = UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+        String sessionId = generateUniqueRoomCode();
         GroupSession session = new GroupSession(sessionId);
         groupSessionRepository.save(session);
         return new SessionCreateResponse(session.getSessionId(), session.getStatus().name());
+    }
+
+    private String generateUniqueRoomCode() {
+        java.util.concurrent.ThreadLocalRandom random = java.util.concurrent.ThreadLocalRandom.current();
+        for (int attempt = 0; attempt < 100; attempt++) {
+            StringBuilder sb = new StringBuilder(ROOM_CODE_LENGTH);
+            for (int i = 0; i < ROOM_CODE_LENGTH; i++) {
+                sb.append(ROOM_CODE_CHARS.charAt(random.nextInt(ROOM_CODE_CHARS.length())));
+            }
+            String candidate = sb.toString();
+            if (!groupSessionRepository.existsById(candidate)) {
+                return candidate;
+            }
+        }
+        throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "방 코드 생성에 실패했습니다.");
     }
 
     @Transactional

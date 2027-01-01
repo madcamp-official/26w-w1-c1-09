@@ -1,46 +1,217 @@
-# 음식 매칭 서비스 Backend API 명세서 (MVP)
+Picknic Backend API 명세서 (v2)
+Base URL: https://picknic-api.madcamp-kaist.org
 
-- **Base URL (로컬 개발):** `http://localhost:8080`
-- **Content-Type:** `application/json`
-- **데이터 저장소:** H2 In-Memory DB (서버 재시작 시 모든 세션·응답 초기화, 메뉴 25개 자동 시드)
+동기화 방식: WebSocket 미사용, GET /api/sessions/{sessionId}를 1.5~2초 주기로 폴링
 
-> **프론트 연동 시 주의사항 (현재 MVP 제약)**
-> 1. **1차/2차 카드 호출 타이밍:** 카드 목록이 아직 DB에 고정되지 않았습니다. **모든 참여자가 `/join`(알레르기 입력)을 마친 뒤** `cards?round=1`을 호출하고, **전원이 1차 스와이프를 마친 뒤** `cards?round=2`를 호출해야 모두 같은 5장을 받습니다.
-> 2. **환경 변수 필수 API:** `POST /api/sessions/{sessionId}/restaurants`는 서버 실행 환경에 `KAKAO_REST_API_KEY`가 설정되어 있어야 동작합니다. 미설정 시 `503`을 반환합니다.
-> 3. **필드 타입 차이:** `GET /api/menus`는 `tastes`, `ingredients`, `allergens`를 **쉼표 구분 문자열**로 반환하고, `/api/sessions/*` API들은 **문자열 배열(`string[]`)**로 반환합니다.
-> 4. **에러 응답:** Spring Boot 기본 에러 형식(`timestamp`, `status`, `error`, `path`)을 반환합니다.
+주요 변경점:
 
----
+첫 입장자 방장 자동 지정 (isHost: true), POST /start 및 POST /next 추가
 
-## 권장 호출 흐름
+라운드별 카드 5장 DB 고정 (새로고침·동시 접속 시 전원 동일 카드 보장)
 
-1. `POST /api/sessions` — 방 생성 (`sessionId` 8자리 발급)
-2. `POST /api/sessions/{sessionId}/join` — 참여자 입장 및 알레르기 등록 (`participantId` 발급·저장)
-3. `GET /api/sessions/{sessionId}` — 대기실 참여 인원·진행 상태 폴링
-4. `GET /api/sessions/{sessionId}/cards?round=1` — 1차 메뉴 카드 5장 조회
-5. `POST /api/sessions/{sessionId}/swipes` — 참여자별 1차 응답 5건 제출 (`round: 1`)
-6. `GET /api/sessions/{sessionId}/cards?round=2` — 2차 메뉴 카드 5장 조회
-7. `POST /api/sessions/{sessionId}/swipes` — 참여자별 2차 응답 5건 제출 (`round: 2`)
-8. `GET /api/sessions/{sessionId}/result` — 최종 메뉴 추천 결과 조회
-9. `POST /api/sessions/{sessionId}/restaurants` — 출발 위치 문자열 기준 주변 식당 검색
+1라운드 전원 만장일치 시 즉시 종료, 미달 시 다음 라운드 자동 전환 (현재 최대 2라운드/10장, 서버 설정으로 3라운드/15장 확장 가능)
 
----
+취향 불일치 시 참여자별 좋아요 메뉴의 가게 유형 교집합(VENUE_COMPROMISE) 추천 및 카카오 검색어 자동 연동
 
-## 1. 전체 메뉴 목록 조회
-`GET /api/menus`
+시드 메뉴 40개 확충, JoinRequest에 선택 필드 userKey 추가
 
-### Response `200 OK`
-```json
-[
-  {
-    "id": 1,
-    "name": "비빔밥",
-    "category": "한식",
-    "carbType": "밥",
-    "tastes": "매운맛,감칠맛",
-    "ingredients": "소고기,채소",
-    "cooking": "혼합",
-    "allergens": "달걀,대두",
-    "imageUrl": null
-  }
+전체 상태 흐름 (status)
+WAITING → (방장 /start) → ROUND1 → (전원 제출 또는 방장 /next) → ROUND2 → (ROUND3) → DONE
+
+방 생성
+POST /api/sessions
+
+Response
+{
+"sessionId": "A1B2C3D4",
+"status": "WAITING"
+}
+
+방 입장 / 재입장 [UPDATED]
+POST /api/sessions/{sessionId}/join
+
+첫 번째로 입장한 참여자가 자동으로 방장(isHost: true)이 됩니다.
+
+WAITING 상태에서만 신규 입장 가능 (이미 시작된 방은 409 Conflict). 기존 participantId를 넘기면 재입장/정보 수정으로 처리됩니다.
+
+응답의 participantId는 프론트 상태나 localStorage에 저장해 두고 이후 모든 요청에 사용하세요.
+
+Request
+{
+"participantId": null,
+"nickname": "태호",
+"allergens": ["달걀", "갑각류"],
+"userKey": "optional-browser-uuid"
+}
+
+Response
+{
+"sessionId": "A1B2C3D4",
+"participantId": "9f8e7d6c",
+"nickname": "태호",
+"allergens": ["달걀", "갑각류"],
+"isHost": true,
+"userKey": "optional-browser-uuid"
+}
+
+세션 상태 조회 (폴링용) [UPDATED]
+GET /api/sessions/{sessionId}
+
+로비 대기, 라운드 진행 중 완료 인원 표시, 라운드 전환 감지에 사용합니다.
+
+Response
+{
+"sessionId": "A1B2C3D4",
+"status": "ROUND1",
+"currentRound": 1,
+"hostParticipantId": "9f8e7d6c",
+"participantCount": 4,
+"currentRoundDoneCount": 2,
+"participants": [
+{
+"participantId": "9f8e7d6c",
+"nickname": "태호",
+"allergens": [],
+"isHost": true,
+"round1Done": true,
+"round2Done": false,
+"round3Done": false
+}
+],
+"finalMenuId": null,
+"finalSearchKeyword": null,
+"matchType": null
+}
+
+게임 시작 (방장 전용) [NEW]
+POST /api/sessions/{sessionId}/start
+
+호출 시 1라운드 카드 5장이 DB에 고정되고 status가 ROUND1로 바뀝니다.
+
+Request
+{
+"participantId": "9f8e7d6c"
+}
+
+Response
+GET /api/sessions/{sessionId}와 동일 (SessionStatusResponse)
+
+강제 다음 단계 진행 (방장 전용) [NEW]
+POST /api/sessions/{sessionId}/next
+
+미완료 참여자가 이탈했을 때 무한 대기를 끊고 방장이 다음 라운드 또는 결과(DONE)로 넘기는 용도입니다.
+
+Request
+{
+"participantId": "9f8e7d6c"
+}
+
+Response
+GET /api/sessions/{sessionId}와 동일 (SessionStatusResponse)
+
+라운드 카드 조회 [UPDATED]
+GET /api/sessions/{sessionId}/cards?round={1|2|3}
+
+round를 생략하면 현재 진행 중인 라운드(currentRound) 카드를 반환합니다.
+
+WAITING 상태에서 호출하면 409 Conflict를 반환합니다.
+
+Response
+{
+"sessionId": "A1B2C3D4",
+"round": 1,
+"appliedAllergens": ["달걀"],
+"cards": [
+{
+"id": 18,
+"name": "돈까스",
+"category": "일식",
+"carbType": "기타",
+"tastes": ["짠맛", "감칠맛"],
+"ingredients": ["돼지고기"],
+"cooking": "튀김",
+"allergens": ["밀", "달걀"],
+"venueTypes": ["일식", "경양식", "종합분식"],
+"searchKeyword": "돈까스",
+"imageUrl": null,
+"selectionReason": "일식 대표 탐색 카드"
+}
 ]
+}
+
+스와이프 제출 [UPDATED]
+POST /api/sessions/{sessionId}/swipes
+
+5장을 한 번에 보내거나 1장씩 나눠 보내도 모두 처리됩니다 (중복 제출 시 덮어쓰기).
+
+방 인원 전원이 현재 라운드 5장 제출을 완료하면 서버가 자동으로 다음 라운드 카드 생성 또는 DONE 전환을 수행합니다.
+
+Request
+{
+"participantId": "9f8e7d6c",
+"round": 1,
+"responses": [
+{ "menuId": 18, "liked": true },
+{ "menuId": 5, "liked": false }
+]
+}
+
+Response
+{
+"sessionId": "A1B2C3D4",
+"participantId": "9f8e7d6c",
+"round": 1,
+"savedCount": 2,
+"sessionStatus": "ROUND2",
+"currentRound": 2,
+"roundAdvanced": true
+}
+
+최종 매칭 결과 조회 [UPDATED]
+GET /api/sessions/{sessionId}/result
+
+matchType 구분:
+
+UNANIMOUS: 전원 만장일치 메뉴
+
+VENUE_COMPROMISE: 취향이 갈렸을 때 각자 좋아요한 메뉴들을 함께 파는 통합 가게 유형 추천 (예: 김밥 + 돈까스 → 종합분식)
+
+COMPROMISE: 교집합 가게 유형이 없을 때 그룹 합의 최고점 메뉴
+
+NO_MATCH: 제출된 응답 없음
+
+Response
+{
+"sessionId": "A1B2C3D4",
+"matchType": "VENUE_COMPROMISE",
+"reason": "각자 선택한 메뉴(김밥, 돈까스)를 함께 즐길 수 있는 '종합분식' 식당을 추천합니다.",
+"searchKeyword": "분식",
+"recommendedVenueType": "종합분식",
+"matchedMenuNames": ["김밥", "돈까스"],
+"totalParticipants": 2,
+"respondedParticipants": 2,
+"appliedAllergens": [],
+"recommendedMenu": { "...": "MenuCardDto" },
+"alternatives": [ { "...": "MenuCardDto" } ]
+}
+
+주변 음식점 검색 [UPDATED]
+POST /api/sessions/{sessionId}/restaurants
+
+menuName을 생략하면 /result의 searchKeyword(만장일치 메뉴 또는 통합 가게 유형 키워드)로 자동 검색합니다.
+
+Request
+{
+"location": "KAIST",
+"radiusMeters": 1500,
+"sort": "accuracy",
+"menuName": null
+}
+
+기타 유틸리티
+
+GET /api/menus: 전체 시드 메뉴 목록 조회 (40개)
+
+GET /api/health: 서버 헬스 체크
+
+GET /api/ping: 서버 응답 확인
