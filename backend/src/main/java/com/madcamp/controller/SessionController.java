@@ -115,4 +115,9 @@ public class SessionController {
     public ResultResponse getResult(@PathVariable String sessionId) {
         return sessionService.getResult(sessionId);
     }
+    @GetMapping("/code/{inviteCode}")
+    public SessionStatusResponse getSessionByInviteCode(@PathVariable String inviteCode) {
+        return sessionService.getSessionByInviteCode(inviteCode);
+    }
+    
 }
