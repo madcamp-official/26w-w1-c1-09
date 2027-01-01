@@ -22,7 +22,7 @@ WAITING → (방장 /start) → ROUND1 → (전원 제출 또는 방장 /next) �
 POST /api/sessions
 - sessionId가 곧 4자리 방코드입니다. (혼동 문자 0, O, 1, I 제외한 영문 대문자·숫자 4자리)
 - 프론트에서 사용자가 입력한 방코드를 서버로 보낼 때는 .trim().toUpperCase()로 대문자 변환해서 전달하세요.
-- 
+  
 Response
 {
 "sessionId": "A1B2",
