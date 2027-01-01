@@ -84,6 +84,7 @@ function App() {
   const [restriction, setRestriction] = useState("");
   const [locationQuery, setLocationQuery] = useState(saved?.location || "");
   const [radius, setRadius] = useState(saved?.radius || 1000);
+  const [distanceChoice, setDistanceChoice] = useState<number | null>(null);
   const [origin, setOrigin] = useState<Origin | null>(null);
   const [cards, setCards] = useState<MenuCard[]>([]);
   const [cardRound, setCardRound] = useState(0);
@@ -144,6 +145,7 @@ function App() {
     setLocationQuery("");
     setOrigin(null);
     setRadius(1000);
+    setDistanceChoice(null);
     setPollError("");
     go("home");
   }
@@ -389,25 +391,29 @@ function App() {
   async function confirmLocation() {
     if (!locationQuery.trim()) throw Error("출발 위치를 입력해 주세요.");
     if (import.meta.env.VITE_KAKAO_MAP_KEY && !origin) setOrigin(await resolvePlace(locationQuery));
+    setDistanceChoice(null);
     go("distance");
   }
   async function confirmDistance() {
+    if (distanceChoice === null) throw Error("이동 가능한 거리를 선택해 주세요.");
+    const distance = distanceChoice;
+    setRadius(distance);
     if (!locationQuery.trim()) throw Error("출발 위치를 입력해 주세요.");
     if (identity && status?.status === "WAITING") {
-      const next = await api.settings(room, identity.participantId, locationQuery, radius, origin);
+      const next = await api.settings(room, identity.participantId, locationQuery, distance, origin);
       setStatus(next);
-      saveRoom({ identity, mode, location: locationQuery, radius });
+      saveRoom({ identity, mode, location: locationQuery, radius: distance });
       if (mode === "solo") setStatus(await api.start(room, identity.participantId));
       go("lobby");
     } else if (identity && result) {
-      if (identity.isHost) setStatus(await api.settings(room, identity.participantId, locationQuery, radius, origin));
-      await search(radius, overrideKeyword || result.searchKeyword, chosen);
+      if (identity.isHost) setStatus(await api.settings(room, identity.participantId, locationQuery, distance, origin));
+      await search(distance, overrideKeyword || result.searchKeyword, chosen);
     } else {
       const created = await api.create();
       const data = await api.join(created.sessionId, { nickname: nickname || "나", allergens: allRestrictions() });
       setMode("solo");
-      storeIdentity(data, "solo");
-      await search(radius, chosen?.searchKeyword, chosen, created.sessionId);
+      storeIdentity(data, "solo", locationQuery, distance);
+      await search(distance, chosen?.searchKeyword, chosen, created.sessionId);
     }
   }
   async function animateVote(liked: boolean) {
@@ -449,20 +455,21 @@ function App() {
     </button>
   );
   return (
-    <Shell modern brand={isBrand} stage={stage} lightStatus={stage === "swipe"}>
+    <Shell modern brand={isBrand} stage={stage} sheetOpen={stage === "group-choice"}
+      sheet={<div className="sheet-shade" onClick={() => go("home")} onKeyDown={e => { if (e.key === "Escape") go("home"); }}>
+        <div role="dialog" aria-modal="true" aria-label="그룹으로 정하기" className="group-sheet" onClick={e => e.stopPropagation()}>
+          <div className="sheet-handle" />
+          <Button variant="blue" onClick={() => void action(() => newSession("group"))}>그룹 새로 생성하기</Button>
+          <Button variant="blue-outline" onClick={() => go("join-code")}>방 코드로 참여하기</Button>
+        </div>
+      </div>}
+    >
       {isBrand && <>
         <img className="brand-logo" src={logo} width="173" height="60" alt="PICKNIC" />
         <div className="actions">
           <Button onClick={() => go("group-choice")}>그룹으로 정하기</Button>
           <Button variant="secondary" onClick={startSolo}>혼자 추천받기</Button>
         </div>
-        {stage === "group-choice" && <div className="sheet-shade" onClick={() => go("home")}>
-          <div role="dialog" aria-modal="true" aria-label="그룹으로 정하기" className="group-sheet" onClick={e => e.stopPropagation()}>
-            <div className="sheet-handle" />
-            <Button variant="blue" onClick={() => void action(() => newSession("group"))}>그룹 새로 생성하기</Button>
-            <Button variant="blue-outline" onClick={() => go("join-code")}>방 코드로 참여하기</Button>
-          </div>
-        </div>}
       </>}
       {stage === "join-code" && (
         <>
@@ -509,22 +516,24 @@ function App() {
         {backHome}
         <h1>어디서 출발하나요?</h1>
         <div className="input-row location-input">
-          <input className="input" aria-label="출발 위치" placeholder="⌕ 출발 위치 검색" value={locationQuery}
+          <input className="input" aria-label="출발 위치" placeholder="⌕ 출발 위치 검색" value={locationQuery} enterKeyHint="search" disabled={busy}
             onChange={e => { setLocationQuery(e.target.value); setOrigin(null); }}
             onKeyDown={e => { if (e.key === "Enter" && locationQuery.trim()) void action(async () => setOrigin(await resolvePlace(locationQuery))); }} />
           <button className="icon-button" aria-label="현재 위치" disabled={busy} onClick={() => void action(async () => {const place = await currentAddress();setOrigin(place);setLocationQuery(place.addressName);})}><img src={locationIcon} width="24" height="24" alt="" /></button>
         </div>
-        <MapPreview origin={origin} radius={radius} label="카카오맵" />
-        {origin && <p className="muted small">{origin.addressName}</p>}
+        {origin && <>
+          <MapPreview origin={origin} radius={radius} label="카카오맵" />
+          <p className="muted small">{origin.addressName}</p>
+        </>}
         <div className="summary-stack"><div><p>알러지 재료</p><strong>{allRestrictions().join(", ") || "없음"}</strong></div><div><p>닉네임</p><strong>{nickname}</strong></div></div>
         <div className="actions"><Button disabled={busy || !locationQuery.trim()} onClick={() => void action(confirmLocation)}>다음으로</Button></div>
       </>}
       {stage === "distance" && <>
         <button className="plain back" onClick={() => go("location")}><img src={closeIcon} width="20" height="20" alt="뒤로" /></button>
         <h1>이동 가능한 거리를<br/>알려주세요</h1>
-        <Chips items={["500m","1km","2km"]} selected={[formatRadius(radius)]} onToggle={value => setRadius(value === "500m" ? 500 : value === "1km" ? 1000 : 2000)} />
+        <Chips items={["500m","1km","2km"]} selected={distanceChoice === null ? [] : [formatRadius(distanceChoice)]} onToggle={value => setDistanceChoice(value === "500m" ? 500 : value === "1km" ? 1000 : 2000)} />
         <div className="summary-stack"><div><p>출발 위치</p><strong>{locationQuery}</strong></div><div><p>알러지 재료</p><strong>{allRestrictions().join(", ") || "없음"}</strong></div><div><p>닉네임</p><strong>{nickname}</strong></div></div>
-        <div className="actions"><Button disabled={busy} onClick={() => void action(confirmDistance)}>다음으로</Button></div>
+        <div className="actions"><Button disabled={busy || distanceChoice === null} onClick={() => void action(confirmDistance)}>다음으로</Button></div>
       </>}
       {stage === "lobby" && <>
         {backHome}
@@ -546,9 +555,9 @@ function App() {
         <div className="progress" aria-label={cardIndex + 1 + "/" + cards.length}>
           {cards.map((c,i) => <span key={c.id} className={i < cardIndex ? "filled" : i === cardIndex && drag ? (drag > 0 ? "liking" : "disliking") : ""} />)}
         </div>
-        <div className="card-deck">
+        <div className={"card-deck" + (Math.abs(drag) > 30 || sendingVote ? " revealing" : "")}>
           {cards[cardIndex + 1] && <div className="menu-card deck-next" aria-hidden="true"><MenuImage menu={cards[cardIndex+1]}/><h2>{cards[cardIndex+1].name}</h2></div>}
-          <div className={"menu-card deck-current " + (sendingVote ? "sending" : "")}
+          <div className={"menu-card deck-current " + (sendingVote ? "sending" : pointer.current === null ? "settling" : "")}
             style={{ transform: `translateX(${drag}px) rotate(${drag / 25}deg)` }}
             onPointerDown={e => { if (busy || sendingVote || (e.target as HTMLElement).closest("button")) return; pointer.current = e.clientX; e.currentTarget.setPointerCapture(e.pointerId); }}
             onPointerMove={e => { if(pointer.current !== null) setDrag(e.clientX - pointer.current); }}

@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import logo from "./assets/36-8-img08.svg";
 import closeIcon from "./assets/37-27-imgGroup1.svg";
 import tteokbokki from "./assets/tteokbokki.png";
@@ -14,14 +14,66 @@ export function Shell({
   modern,
   children,
   stage,
-  lightStatus,
+  sheetOpen = false,
+  sheet,
 }: {
   stage?: string;
-  lightStatus?: boolean;
   brand?: boolean;
   modern?: boolean;
   children: ReactNode;
+  sheetOpen?: boolean;
+  sheet?: ReactNode;
 }) {
+  const screenRef = useRef<HTMLElement>(null);
+  const sheetRef = useRef<HTMLDivElement>(null);
+  const page = stage === "group-choice" ? "home" : stage;
+  const previousPage = useRef(page);
+  const wasSheetOpen = useRef(false);
+
+  // Keep the same mounted screen and animate only on actual page transitions,
+  // never when a polling response or a swipe changes the current page's data.
+  useLayoutEffect(() => {
+    const from = previousPage.current;
+    previousPage.current = page;
+    const screen = screenRef.current;
+    if (!screen || from === page || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const backward = page === "home" ||
+      (from === "allergy" && page === "join") ||
+      ((from === "distance" || from === "empty" || from === "searching") && page === "location") ||
+      (from === "no-match" && page === "lobby");
+    const direction = backward ? -1 : 1;
+    const animations: Animation[] = [];
+    const spring = { duration: 540, fill: "none" as const };
+    if (page === "home") {
+      // The logo is absolutely positioned inside the phone, so don't change
+      // its containing block by transforming the entire home screen.
+      animations.push(screen.animate([{ opacity: .35 }, { opacity: 1, offset: .5 }, { opacity: 1 }], spring));
+      for (const part of screen.querySelectorAll<HTMLElement>(":scope > .brand-logo, :scope > .actions")) {
+        animations.push(part.animate([
+          { scale: ".9", translate: "0 16px", easing: "cubic-bezier(.16,1,.3,1)" },
+          { scale: "1.025", translate: "0 -3px", offset: .68, easing: "ease-out" },
+          { scale: "1", translate: "0 0" }
+        ], spring));
+      }
+    } else {
+      animations.push(screen.animate([
+        { opacity: .2, transform: `translate3d(${direction * 52}px, 12px, 0) scale(.96)`, easing: "cubic-bezier(.16,1,.3,1)" },
+        { opacity: 1, transform: `translate3d(${direction * -5}px, -2px, 0) scale(1.008)`, offset: .68, easing: "cubic-bezier(.25,.7,.4,1)" },
+        { opacity: 1, transform: "translate3d(0, 0, 0) scale(1)" }
+      ], spring));
+    }
+    return () => animations.forEach(animation => animation.cancel());
+  }, [page]);
+
+  useEffect(() => {
+    if (sheetOpen) {
+      sheetRef.current?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+    } else if (wasSheetOpen.current && page === "home") {
+      screenRef.current?.querySelector<HTMLElement>(".actions button")?.focus({ preventScroll: true });
+    }
+    wasSheetOpen.current = sheetOpen;
+  }, [sheetOpen, page]);
+
   useEffect(() => {
     document
       .querySelector('meta[name="theme-color"]')
@@ -29,16 +81,15 @@ export function Shell({
   }, [brand]);
   return (
     <main
-      className={`phone ${brand ? "brand" : ""} ${modern ? "modern-phone" : ""} stage-${stage || ""} ${lightStatus ? "light-status" : ""}`}
+      className={`phone ${brand ? "brand" : ""} ${modern ? "modern-phone" : ""} stage-${stage || ""}`}
     >
-      <section className={`screen ${modern ? "modern" : ""}`}>
+      <section ref={screenRef} className={`screen ${modern ? "modern" : ""}`} inert={sheetOpen}>
         {children}
       </section>
-      {modern && (
-        <div className="indicator" aria-hidden="true">
-          <span />
-        </div>
-      )}
+      {modern && <div className="indicator" aria-hidden="true" />}
+      {sheet && <div ref={sheetRef} className={`sheet-layer ${sheetOpen ? "is-open" : ""}`} aria-hidden={!sheetOpen} inert={!sheetOpen}>
+        {sheet}
+      </div>}
     </main>
   );
 }

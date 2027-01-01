@@ -21,17 +21,7 @@
 }
 .indicator {
   height: 21px;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  padding-bottom: 8px;
   flex-shrink: 0;
-}
-.indicator span {
-  width: 139px;
-  height: 5px;
-  background: currentColor;
-  border-radius: 100px;
 }
 .screen {
   display: flex;
@@ -495,7 +485,43 @@
 .stage-location .map { background: #f3f3f3; }
 .stage-distance .summary-stack { margin-top: 48px; }
 .stage-distance .summary-stack strong { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
-.stage-group-choice .sheet-shade { position: absolute; inset: 0; background: #12121299; z-index: 10; display: flex; align-items: flex-end; }
+/* Spring-driven bottom sheet: stay mounted so dismissal animates too. */
+.sheet-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  overflow: hidden;
+  border-radius: inherit;
+  visibility: hidden;
+  pointer-events: none;
+  transition: visibility 0s linear 420ms;
+}
+.sheet-layer.is-open { visibility: visible; pointer-events: auto; transition-delay: 0s; }
+.sheet-shade {
+  position: absolute;
+  inset: 0;
+  background: #12121200;
+  display: flex;
+  align-items: flex-end;
+  transition: background-color 360ms cubic-bezier(.2,.8,.2,1);
+}
+.sheet-layer.is-open .sheet-shade { background: #12121299; }
+.sheet-layer .group-sheet {
+  transform: translate3d(0, calc(100% + 24px), 0);
+  transition: transform 420ms cubic-bezier(.45,0,.7,.25);
+  box-shadow: 0 24px 0 white, 0 -12px 48px #1212121f;
+}
+.sheet-layer.is-open .group-sheet {
+  transform: translate3d(0, 0, 0);
+  transition: transform 650ms cubic-bezier(.2,1.26,.35,1);
+}
+.brand .brand-logo, .brand .screen > .actions {
+  transition: scale 650ms cubic-bezier(.2,1.2,.35,1), translate 650ms cubic-bezier(.2,1.2,.35,1), opacity 360ms ease;
+}
+.stage-group-choice .brand-logo, .stage-group-choice .screen > .actions {
+  scale: .94;
+  translate: 0 -9px;
+}
 .group-sheet { width: 100%; background: white; border-radius: 36px 36px 0 0; padding: 10px 32px 45px; display: flex; flex-direction: column; gap: 12px; color: var(--black); }
 .group-sheet .button.blue { background: var(--blue); color: white; border-color: var(--blue); }
 .group-sheet .button.blue-outline { color: var(--blue); border-color: var(--blue); }
@@ -515,7 +541,6 @@
 .stage-wait .room-title, .stage-result .room-title { margin: 68px 0 20px !important; }
 .stage-wait .list-heading { margin-top: 20px; }
 .stage-swipe { background: linear-gradient(161deg,#95bbea -3.4%,#d3e6fe 126.84%); }
-.light-status .indicator { color: white; }
 .stage-swipe .screen { overflow: hidden; padding-top: 39px; }
 .stage-swipe .progress { gap: 10px; margin-bottom: 34px; }
 .stage-swipe .progress span { height: 4px; background: #12121233; transition: background .15s; }
@@ -561,4 +586,35 @@
   .swipe-hint { margin-bottom: 12px; }
   .stage-wait .room-title, .stage-result .room-title, .problem-title { margin-top: 40px !important; }
   .screen .back { margin-bottom: 25px; }
+}
+
+/* Tactile controls and the next card stay responsive during gestures. */
+.button, .chip, .icon-button, .vote, .screen .back {
+  transition: scale 280ms cubic-bezier(.2,1.4,.35,1),
+    background-color 220ms ease, border-color 220ms ease, color 220ms ease, opacity 220ms ease;
+}
+.button:not(:disabled):active, .chip:not(:disabled):active, .icon-button:not(:disabled):active,
+.vote:not(:disabled):active, .screen .back:active {
+  scale: .92;
+  transition-duration: 110ms;
+}
+.chip.selected { animation: chip-spring 420ms cubic-bezier(.2,.9,.3,1); }
+@keyframes chip-spring {
+  0% { scale: .93; }
+  62% { scale: 1.07; }
+  100% { scale: 1; }
+}
+.menu-card.deck-current.settling { transition: transform 370ms cubic-bezier(.2,1.28,.35,1); }
+.menu-card.deck-next { transform: translate3d(0, 14px, 0) scale(.955); opacity: .76; transition: transform 400ms cubic-bezier(.2,1.25,.35,1), opacity 220ms ease; }
+.card-deck.revealing .deck-next { transform: translate3d(0, 0, 0) scale(1); opacity: 1; }
+@media (max-width: 499px) { .phone { overflow-x: clip; } }
+@media (prefers-reduced-motion: reduce) {
+  .sheet-layer, .sheet-shade, .sheet-layer .group-sheet, .sheet-layer.is-open .group-sheet,
+  .brand .brand-logo, .brand .screen > .actions, .button, .chip, .icon-button, .vote,
+  .screen .back, .menu-card.deck-current.settling, .menu-card.deck-next {
+    transition: none;
+    animation: none;
+  }
+  .stage-group-choice .brand-logo, .stage-group-choice .screen > .actions,
+  .chip.selected { scale: 1; translate: none; }
 }

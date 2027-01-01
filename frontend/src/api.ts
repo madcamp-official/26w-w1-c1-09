@@ -127,7 +127,9 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
     const data = await response.json().catch(() => null);
     const defaults: Record<number, string> = {
       400: "입력값 또는 이용 조건을 확인해 주세요.",
-      404: "방 또는 검색 위치를 찾을 수 없어요.",
+      404: path.endsWith("/settings")
+        ? "방 설정 API 또는 방 정보를 찾을 수 없어요. 백엔드 배포 상태를 확인해 주세요."
+        : "방 또는 검색 위치를 찾을 수 없어요.",
       409: "이미 진행 단계가 변경되었어요. 잠시 후 다시 확인해 주세요.",
       503: "음식점 검색 서버를 사용할 수 없어요.",
     };
