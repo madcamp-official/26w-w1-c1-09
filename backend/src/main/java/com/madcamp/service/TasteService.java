@@ -323,7 +323,8 @@ public class TasteService {
         if (hour >= 11 && hour < 15) return heavyDinner ? -0.80 : 0.60;
         if (hour >= 17 && hour < 22) return heavyDinner ? 0.60 : 0.20;
         if (hour >= 22 || hour < 4) {
-            if (heavyDinner || "분식".equals(menu.getCategory()) || "면".equals(menu.getCarbType())) {
+            boolean lateNoodle = Set.of("라멘", "츠케멘", "우동", "짬뽕", "짜장면", "마라탕", "칼국수").contains(menu.getName());
+            if (heavyDinner || "분식".equals(menu.getCategory()) || lateNoodle) {
                 return 0.60;
             }
         }

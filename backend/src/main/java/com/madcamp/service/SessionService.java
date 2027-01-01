@@ -572,6 +572,7 @@ public class SessionService {
         Set<Long> usedIds = new HashSet<>();
         Set<String> coveredFeatures = new HashSet<>();
         Map<String, Integer> pickedCategoryCount = new HashMap<>();
+        Map<String, Integer> pickedCarbCount = new HashMap<>();
 
         if (past.avgPastSwipes() >= TasteService.PERSONALIZED_MIN_SWIPES) {
             int tasteQuota = Math.min(3, Math.min(CARDS_PER_ROUND, shuffled.size()));
@@ -582,7 +583,11 @@ public class SessionService {
                     if (usedIds.contains(m.getId())) continue;
                     double base = tasteService.scoreMenu(m, past.avgPastSwipes(), 0, Map.of(), past.featureScores(), null, globalFeedback);
                     int sameCat = pickedCategoryCount.getOrDefault(m.getCategory(), 0);
-                    double adjusted = base - (sameCat >= 2 ? 0.35 * (sameCat - 1) : 0.0);
+                    int sameCarb = (m.getCarbType() == null || "기타".equals(m.getCarbType()))
+                            ? 0 : pickedCarbCount.getOrDefault(m.getCarbType(), 0);
+                    double adjusted = base
+                            - (sameCat >= 2 ? 0.35 * (sameCat - 1) : 0.0)
+                            - (sameCarb >= 3 ? 0.35 * (sameCarb - 2) : 0.0);
                     if (adjusted > bestScore) {
                         bestScore = adjusted;
                         best = m;
@@ -591,18 +596,33 @@ public class SessionService {
                 if (best == null) break;
                 usedIds.add(best.getId());
                 pickedCategoryCount.merge(best.getCategory(), 1, Integer::sum);
+                if (best.getCarbType() != null && !"기타".equals(best.getCarbType())) {
+                    pickedCarbCount.merge(best.getCarbType(), 1, Integer::sum);
+                }
                 coveredFeatures.addAll(extractFeatures(best));
                 picked.add(new SelectedCard(best, "이전 취향 반영 추천"));
             }
 
             while (picked.size() < CARDS_PER_ROUND && usedIds.size() < shuffled.size()) {
+                Comparator<Menu> exploreCmp = Comparator
+                        .comparingInt((Menu m) -> countNewFeatures(m, coveredFeatures))
+                        .thenComparingDouble(m -> tasteService.scoreMenu(m, 0, 0, Map.of(), Map.of(), null, globalFeedback));
                 Menu best = shuffled.stream()
                         .filter(m -> !usedIds.contains(m.getId()))
-                        .max(Comparator.comparingInt((Menu m) -> countNewFeatures(m, coveredFeatures))
-                                .thenComparingDouble(m -> tasteService.scoreMenu(m, 0, 0, Map.of(), Map.of(), null, globalFeedback)))
-                        .orElse(null);
+                        .filter(m -> pickedCategoryCount.getOrDefault(m.getCategory(), 0) < 2)
+                        .filter(m -> m.getCarbType() == null || "기타".equals(m.getCarbType())
+                                || pickedCarbCount.getOrDefault(m.getCarbType(), 0) < 3)
+                        .max(exploreCmp)
+                        .orElseGet(() -> shuffled.stream()
+                                .filter(m -> !usedIds.contains(m.getId()))
+                                .max(exploreCmp)
+                                .orElse(null));
                 if (best == null) break;
                 usedIds.add(best.getId());
+                pickedCategoryCount.merge(best.getCategory(), 1, Integer::sum);
+                if (best.getCarbType() != null && !"기타".equals(best.getCarbType())) {
+                    pickedCarbCount.merge(best.getCarbType(), 1, Integer::sum);
+                }
                 coveredFeatures.addAll(extractFeatures(best));
                 picked.add(new SelectedCard(best, "새로운 취향 탐색 카드"));
             }
@@ -693,6 +713,7 @@ public class SessionService {
         List<SelectedCard> picked = new ArrayList<>();
         Set<Long> usedIds = new HashSet<>();
         Map<String, Integer> pickedCategoryCount = new HashMap<>();
+        Map<String, Integer> pickedCarbCount = new HashMap<>();
 
         while (picked.size() < CARDS_PER_ROUND && usedIds.size() < pool.size()) {
             Menu best = null;
@@ -704,7 +725,11 @@ public class SessionService {
                         m, past.avgPastSwipes(), currentSwipesPerUser, nowNorm, past.featureScores(), null, globalFeedback
                 );
                 int sameCat = pickedCategoryCount.getOrDefault(m.getCategory(), 0);
-                double adjusted = score - (sameCat >= 2 ? 0.35 * (sameCat - 1) : 0.0);
+                int sameCarb = (m.getCarbType() == null || "기타".equals(m.getCarbType()))
+                        ? 0 : pickedCarbCount.getOrDefault(m.getCarbType(), 0);
+                double adjusted = score
+                        - (sameCat >= 2 ? 0.35 * (sameCat - 1) : 0.0)
+                        - (sameCarb >= 3 ? 0.35 * (sameCarb - 2) : 0.0);
                 if (adjusted > bestScore) {
                     bestScore = adjusted;
                     best = m;
@@ -714,6 +739,9 @@ public class SessionService {
             if (best == null) break;
             usedIds.add(best.getId());
             pickedCategoryCount.merge(best.getCategory(), 1, Integer::sum);
+            if (best.getCarbType() != null && !"기타".equals(best.getCarbType())) {
+                pickedCarbCount.merge(best.getCarbType(), 1, Integer::sum);
+            }
             String reason = (past.avgPastSwipes() >= TasteService.PERSONALIZED_MIN_SWIPES)
                     ? "이전·현재 취향 통합 추천"
                     : ((round == 2) ? "1라운드 취향 반영 추천" : "누적 취향 기반 결선 추천");
