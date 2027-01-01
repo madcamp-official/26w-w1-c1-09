@@ -1,0 +1,173 @@
+export interface MenuCard {
+  id: number;
+  name: string;
+  category: string;
+  carbType: string;
+  tastes: string[];
+  ingredients: string[];
+  cooking: string;
+  allergens: string[];
+  venueTypes: string[];
+  searchKeyword: string;
+  imageUrl: string | null;
+  selectionReason: string;
+}
+export interface Participant {
+  participantId: string;
+  nickname: string;
+  allergens: string[];
+  isHost: boolean;
+  round1Done: boolean;
+  round2Done: boolean;
+  round3Done: boolean;
+}
+export interface SessionStatus {
+  sessionId: string;
+  status: "WAITING" | "ROUND1" | "ROUND2" | "ROUND3" | "DONE";
+  currentRound: number;
+  hostParticipantId: string;
+  participantCount: number;
+  currentRoundDoneCount: number;
+  participants: Participant[];
+  finalMenuId: number | null;
+  finalSearchKeyword: string | null;
+  matchType: string | null;
+}
+export interface Identity {
+  sessionId: string;
+  participantId: string;
+  nickname: string;
+  allergens: string[];
+  isHost: boolean;
+  userKey?: string;
+}
+export interface Swipe {
+  menuId: number;
+  liked: boolean;
+}
+export interface Result {
+  sessionId: string;
+  matchType: "UNANIMOUS" | "VENUE_COMPROMISE" | "COMPROMISE" | "NO_MATCH";
+  reason: string;
+  searchKeyword: string;
+  recommendedVenueType: string | null;
+  matchedMenuNames: string[];
+  totalParticipants: number;
+  respondedParticipants: number;
+  appliedAllergens: string[];
+  recommendedMenu: MenuCard | null;
+  alternatives: MenuCard[];
+}
+export interface Origin {
+  inputQuery: string;
+  placeName: string;
+  addressName: string;
+  lat: number;
+  lng: number;
+}
+export interface Restaurant {
+  id: string;
+  name: string;
+  category: string;
+  address: string;
+  roadAddress: string;
+  phone: string;
+  distanceMeters: number | null;
+  lat: number;
+  lng: number;
+  placeUrl: string;
+}
+export interface RestaurantResponse {
+  sessionId: string;
+  menuName: string;
+  radiusMeters: number;
+  sort: string;
+  origin: Origin;
+  count: number;
+  restaurants: Restaurant[];
+}
+
+const base = (
+  import.meta.env.VITE_API_BASE_URL ||
+  (import.meta.env.DEV ? "" : "https://picknic-api.madcamp-kaist.org")
+).replace(/\/$/, "");
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+async function request<T>(path: string, body?: unknown): Promise<T> {
+  const response = await fetch(base + "/api" + path, {
+    method: body === undefined ? "GET" : "POST",
+    headers:
+      body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(20000),
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    const defaults: Record<number, string> = {
+      400: "입력값 또는 이용 조건을 확인해 주세요.",
+      404: "방 또는 검색 위치를 찾을 수 없어요.",
+      409: "이미 진행 단계가 변경되었어요. 잠시 후 다시 확인해 주세요.",
+      503: "음식점 검색 서버를 사용할 수 없어요.",
+    };
+    throw new ApiError(
+      response.status,
+      data?.message ||
+        defaults[response.status] ||
+        `서버 요청에 실패했어요. (${response.status})`,
+    );
+  }
+  return response.json() as Promise<T>;
+}
+const path = (id: string) =>
+  "/sessions/" + encodeURIComponent(id.trim().toUpperCase());
+export const api = {
+  create: () => request<{ sessionId: string; status: string }>("/sessions", {}),
+  status: (id: string) => request<SessionStatus>(path(id)),
+  join: (
+    id: string,
+    data: {
+      participantId?: string;
+      nickname: string;
+      allergens: string[];
+      userKey?: string;
+    },
+  ) => request<Identity>(path(id) + "/join", data),
+  start: (id: string, participantId: string) =>
+    request<SessionStatus>(path(id) + "/start", { participantId }),
+  next: (id: string, participantId: string) =>
+    request<SessionStatus>(path(id) + "/next", { participantId }),
+  cards: (id: string, round: number) =>
+    request<{ round: number; appliedAllergens: string[]; cards: MenuCard[] }>(
+      path(id) + "/cards?round=" + round,
+    ),
+  swipe: (
+    id: string,
+    participantId: string,
+    round: number,
+    responses: Swipe[],
+  ) =>
+    request<{
+      sessionStatus: SessionStatus["status"];
+      currentRound: number;
+      roundAdvanced: boolean;
+      savedCount: number;
+    }>(path(id) + "/swipes", { participantId, round, responses }),
+  result: (id: string) => request<Result>(path(id) + "/result"),
+  restaurants: (
+    id: string,
+    location: string,
+    radiusMeters: number,
+    menuName?: string,
+  ) =>
+    request<RestaurantResponse>(path(id) + "/restaurants", {
+      location,
+      radiusMeters,
+      sort: "accuracy",
+      menuName: menuName || null,
+    }),
+};
