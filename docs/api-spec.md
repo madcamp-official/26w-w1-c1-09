@@ -40,10 +40,11 @@ WAITING 상태에서만 신규 입장 가능 (이미 시작된 방은 409 Confli
 
 Request
 {
-"participantId": null,
-"nickname": "태호",
-"allergens": ["달걀", "갑각류"],
-"userKey": "optional-browser-uuid"
+  "participantId": null,
+  "nickname": "태호",
+  "allergens": ["달걀", "갑각류"],
+  "actionToken": null,
+  "userKey": "550e8400-e29b-41d4-a716-446655440000"
 }
 
 Response
@@ -301,3 +302,75 @@ GET /api/ping: 서버 응답 확인
 - **VM 저장 경로:** `/opt/madcamp/data/picknic.mv.db` (`ubuntu` 계정 소유)
 - **로컬 개발 참고:** 로컬 실행 시 `backend/data/` 하위에 DB 파일이 생성되며, `.gitignore`에 제외 처리되어 있습니다.
 - **자동 복구:** `madcamp-backend.service`에 `Restart=on-failure` (`RestartSec=5`)가 적용되어 비정상 종료 시 자동 재기동됩니다.
+
+
+---1/1 22-28 추가
+
+## 취향 프로필 API (`/api/taste`)
+
+### 공통 규칙: `userKey` 관리
+- 프론트엔드에서 최초 접속 시 UUID를 생성해 `localStorage`에 저장합니다. (예: `localStorage.getItem("tasteUserKey") ?? crypto.randomUUID()`)
+- 취향 테스트(`/api/taste/*`)와 방 입장(`POST /api/sessions/{sessionId}/join`) 모두 **동일한 `userKey`**를 전달해야 취향이 누적됩니다.
+- 누적 스와이프가 5회 이상이면 `personalized: true`가 되며, 이후 방 1라운드가 `이전 취향 반영 추천 3장 + 새로운 취향 탐색 카드 2장`으로 구성됩니다.
+
+---
+
+### 1. 취향 테스트 카드 15장 조회
+`GET /api/taste/cards`
+
+- **Query Parameters**
+  - `userKey` (string, 선택): 전달 시 기존 스와이프 이력을 참고해 카드 구성
+
+- **Response (`200 OK`)**
+```json
+{
+  "count": 15,
+  "cards": [
+    {
+      "...": "기존 세션 카드 조회(MenuCardDto)와 동일한 구조"
+    }
+  ]
+}
+```
+
+---
+
+### 2. 취향 테스트 결과 제출
+`POST /api/taste/submit`
+
+- **Request Body**
+```json
+{
+  "userKey": "550e8400-e29b-41d4-a716-446655440000",
+  "responses": [
+    { "menuId": 1, "liked": true },
+    { "menuId": 2, "liked": false }
+  ]
+}
+```
+
+- **Response (`200 OK`)**
+```json
+{
+  "userKey": "550e8400-e29b-41d4-a716-446655440000",
+  "totalSwipes": 15,
+  "personalized": true,
+  "tasteType": "얼큰한 국물파",
+  "summary": "매운맛과 국물 요리를 즐기는 입맛이에요.",
+  "topTags": ["매운맛", "국물", "면"],
+  "dislikedTags": ["양식", "중식"],
+  "badgeText": "얼큰한 국물파"
+}
+```
+
+---
+
+### 3. 내 취향 프로필 조회
+`GET /api/taste/profile?userKey={userKey}`
+
+- **Query Parameters**
+  - `userKey` (string, **필수**)
+
+- **Response (`200 OK`)**
+  - `POST /api/taste/submit` 응답(`TasteProfileResponse`)과 동일
+  - 기록이 없는 신규 `userKey`의 경우 `totalSwipes: 0`, `personalized: false`로 반환
