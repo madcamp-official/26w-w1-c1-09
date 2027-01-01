@@ -1102,7 +1102,7 @@ function App() {
               <MenuImage menu={chosen} height={170} />
               <h2>{displayMenu}</h2>
               <p className="muted">
-                {result?.reason || "이전 추천 기록 기반 메뉴"}
+                {chosen?.selectionReason || result?.reason || "이전 추천 기록 기반 메뉴"}
               </p>
               <h3>주변 음식점</h3>
               <div className="row restaurant-card">
@@ -1140,7 +1140,7 @@ function App() {
               <h2>{selectedRestaurant.name}</h2>
               <p>직선 거리 {selectedRestaurant.distanceMeters ?? "-"}m</p>
               <p className="muted">
-                {result?.reason || "카카오맵 검색 결과"} ·{" "}
+                {chosen?.selectionReason || result?.reason || "카카오맵 검색 결과"} ·{" "}
                 {selectedRestaurant.roadAddress || selectedRestaurant.address}
               </p>
               <p>메뉴 판매: 미확인</p>
@@ -1152,18 +1152,27 @@ function App() {
                 <Button
                   disabled={busy}
                   onClick={() => {
-                    const alternatives =
-                      result?.alternatives.filter((m) => m.id !== chosen?.id) ||
-                      [];
-                    const next = alternatives[0];
-                    if (next) {
-                      setChosen(next);
-                      setOverrideKeyword(next.searchKeyword);
-                      void action(() =>
-                        search(radius, next.searchKeyword, next),
+                      const allMenus = [
+                        ...(result?.recommendedMenu ? [result.recommendedMenu] : []),
+                        ...(result?.alternatives || []),
+                      ].filter(
+                        (m, idx, arr) => arr.findIndex((x) => x.id === m.id) === idx,
                       );
-                    } else void action(() => newSession("solo"));
-                  }}
+
+                      if (allMenus.length > 1) {
+                        const currentIdx = allMenus.findIndex(
+                          (m) => m.id === chosen?.id,
+                        );
+                        const next = allMenus[(currentIdx + 1) % allMenus.length];
+                        setChosen(next);
+                        setOverrideKeyword(next.searchKeyword);
+                        void action(() =>
+                          search(radius, next.searchKeyword, next),
+                        );
+                      } else {
+                        void action(() => newSession("solo"));
+                      }
+                    }}
                 >
                   다른 메뉴 추천받기
                 </Button>
