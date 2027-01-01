@@ -1,13 +1,6 @@
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
-import QRCode from "qrcode";
 import logo from "./assets/36-8-img08.svg";
-import whiteCap from "./assets/36-8-imgCap.svg";
-import whiteWifi from "./assets/36-8-imgWifi.svg";
-import whiteCell from "./assets/36-8-imgCellularConnection.svg";
-import blackCap from "./assets/37-27-imgCap.svg";
-import blackWifi from "./assets/37-27-imgWifi.svg";
-import blackCell from "./assets/37-27-imgCellularConnection.svg";
 import closeIcon from "./assets/37-27-imgGroup1.svg";
 import tteokbokki from "./assets/tteokbokki.png";
 import pasta from "./assets/cream-pasta.png";
@@ -38,31 +31,6 @@ export function Shell({
     <main
       className={`phone ${brand ? "brand" : ""} ${modern ? "modern-phone" : ""} stage-${stage || ""} ${lightStatus ? "light-status" : ""}`}
     >
-      <div className={`status ${modern ? "modern" : ""}`} aria-hidden="true">
-        <span>9:41</span>
-        {modern ? (
-          <div className="status-icons">
-            <img
-              src={brand || lightStatus ? whiteCell : blackCell}
-              width="19.2"
-              height="12"
-              alt=""
-            />
-            <img
-              src={brand || lightStatus ? whiteWifi : blackWifi}
-              width="17.142"
-              height="12"
-              alt=""
-            />
-            <span className="battery">
-              <i />
-              <img src={brand || lightStatus ? whiteCap : blackCap} alt="" />
-            </span>
-          </div>
-        ) : (
-          <span>●●● ▮</span>
-        )}
-      </div>
       <section className={`screen ${modern ? "modern" : ""}`}>
         {children}
       </section>
@@ -164,33 +132,6 @@ export function Chips({
         ),
       )}
     </div>
-  );
-}
-export function QR({ url }: { url: string }) {
-  const [src, setSrc] = useState("");
-  useEffect(() => {
-    let active = true;
-    QRCode.toDataURL(url, { width: 220, margin: 2 })
-      .then((x) => {
-        if (active) setSrc(x);
-      })
-      .catch(() => {
-        if (active) setSrc("");
-      });
-    return () => {
-      active = false;
-    };
-  }, [url]);
-  return src ? (
-    <img
-      className="qr"
-      src={src}
-      width="220"
-      height="220"
-      alt="그룹 초대 QR 코드"
-    />
-  ) : (
-    <Placeholder label="QR 코드 생성 중" height={220} />
   );
 }
 export async function copyText(text: string) {

@@ -20,7 +20,6 @@ import {
   Button,
   Chips,
   MenuImage,
-  QR,
   copyText,
   logo,
   closeIcon,
@@ -99,7 +98,6 @@ function App() {
   const [error, setError] = useState("");
   const [pollError, setPollError] = useState("");
   const [copied, setCopied] = useState("");
-  const [showQR, setShowQR] = useState(false);
   const [manualCode, setManualCode] = useState("");
   const pointer = useRef<number | null>(null);
   const [drag, setDrag] = useState(0);
@@ -147,7 +145,6 @@ function App() {
     setOrigin(null);
     setRadius(1000);
     setPollError("");
-    setShowQR(false);
     go("home");
   }
   function storeIdentity(
@@ -458,9 +455,6 @@ function App() {
         <div className="actions">
           <Button onClick={() => go("group-choice")}>그룹으로 정하기</Button>
           <Button variant="secondary" onClick={startSolo}>혼자 추천받기</Button>
-          <div className="extra">
-            <button className="link" onClick={() => go("join-code")}>방 코드로 참여</button>
-          </div>
         </div>
         {stage === "group-choice" && <div className="sheet-shade" onClick={() => go("home")}>
           <div role="dialog" aria-modal="true" aria-label="그룹으로 정하기" className="group-sheet" onClick={e => e.stopPropagation()}>
@@ -537,8 +531,6 @@ function App() {
         <h1 className="room-title">친구를 초대하세요!</h1>
         <div className="code-grid" aria-label={"방 코드 " + room}>{room.split("").map((letter,i) => <span key={i}>{letter}</span>)}</div>
         <Button variant="blue-outline" onClick={() => void copy(room, "방 코드")}>방 코드 복사하기</Button>
-        <button className="link center muted small" onClick={() => setShowQR(v => !v)}>{showQR ? "QR 닫기" : "QR · 초대 링크 보기"}</button>
-        {showQR && <><QR url={roomUrl(room)}/><Button variant="blue-outline" onClick={() => void copy(roomUrl(room), "링크")}>링크 복사</Button></>}
         {copied && <p className="muted small center" role="status">{copied}</p>}
         <div className="list-heading"><h3>함께할 친구들</h3><span>총 {status?.participantCount ?? 0}명 참여 중</span></div>
         <div className="row-list">{status?.participants.map(p => <div className={"row member " + (p.isHost ? "host" : "")} key={p.participantId}>

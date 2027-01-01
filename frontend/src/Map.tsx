@@ -53,41 +53,53 @@ interface Maps {
   };
 }
 let sdk: Promise<Maps> | undefined;
-const key = import.meta.env.VITE_KAKAO_MAP_KEY;
+const key = import.meta.env.VITE_KAKAO_MAP_KEY?.trim();
+const sdkError = "카카오맵 연결에 실패했어요. 관리자에게 지도 API 사용 설정과 JavaScript 키·도메인 등록을 확인해 달라고 요청해 주세요.";
 function loadMaps(): Promise<Maps> {
   if (!key)
     return Promise.reject(
       new Error(
-        "카카오 지도 JavaScript 키가 설정되지 않았어요. 주소를 직접 입력해 주세요.",
+        "카카오 지도 JavaScript 키가 설정되지 않았어요. 관리자에게 문의해 주세요.",
       ),
     );
   if (!sdk)
     sdk = new Promise((resolve, reject) => {
       const script = document.createElement("script");
+      const fail = (message: string) => {
+        window.clearTimeout(timer);
+        script.onload = null;
+        script.onerror = null;
+        script.remove();
+        reject(new Error(message));
+      };
       const timer = window.setTimeout(
-        () => reject(new Error("지도 로딩 시간이 초과되었어요.")),
+        () => fail("지도 로딩 시간이 초과되었어요. 잠시 후 다시 시도해 주세요."),
         10000,
       );
+      script.async = true;
       script.src =
         "https://dapi.kakao.com/v2/maps/sdk.js?autoload=false&libraries=services&appkey=" +
         encodeURIComponent(key);
       script.onload = () => {
-        const maps = (window as Window & { kakao?: { maps: Maps } }).kakao
-          ?.maps;
-        if (!maps) {
-          clearTimeout(timer);
-          reject(new Error("지도를 불러오지 못했어요."));
+        const maps = (window as Window & { kakao?: { maps: Maps } }).kakao?.maps;
+        if (!maps || typeof maps.load !== "function") {
+          fail(sdkError);
           return;
         }
-        maps.load(() => {
-          clearTimeout(timer);
-          resolve(maps);
-        });
+        try {
+          maps.load(() => {
+            window.clearTimeout(timer);
+            if (!maps.Map || !maps.services) {
+              fail(sdkError);
+              return;
+            }
+            resolve(maps);
+          });
+        } catch {
+          fail(sdkError);
+        }
       };
-      script.onerror = () => {
-        clearTimeout(timer);
-        reject(new Error("지도를 불러오지 못했어요."));
-      };
+      script.onerror = () => fail(sdkError);
       document.head.append(script);
     }).catch((error: unknown) => {
       sdk = undefined;

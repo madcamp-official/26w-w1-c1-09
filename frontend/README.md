@@ -19,7 +19,14 @@ npm run lint
 ## 카카오맵
 
 - 프론트/Vercel: `VITE_API_BASE_URL=https://picknic-api.madcamp-kaist.org` 및
-  `VITE_KAKAO_MAP_KEY` (JavaScript 키). Kakao 개발자 콘솔에 실제 웹 도메인과 localhost를 등록.
+  `VITE_KAKAO_MAP_KEY` (같은 Kakao 앱의 JavaScript 키, REST/시크릿 키가 아님).
+- Kakao Developers 앱 관리에서 **카카오맵 > 사용 설정 > 상태 ON**을 확인.
+  **앱 > 플랫폼 키 > JavaScript 키 > JavaScript SDK 도메인**에
+  `https://madcamp-picknic.vercel.app` 및 `http://localhost:5173`을 등록.
+  실제 접속 도메인이 다른 경우 해당 도메인도 등록. Vercel 환경 변수 변경 후 새로 배포.
+- SDK 요청이 401이면 Chrome Network > sdk.js > Response의 오류 메시지를 확인하고,
+  JavaScript 키 종류, 활성화 상태, SDK 도메인 및 앱 쿼터 설정을 점검.
+  VITE_ 변수는 브라우저에 공개되므로 REST/시크릿 키를 넣지 않음.
 - 백엔드: `KAKAO_REST_API_KEY` (REST API 키) 및
   `CORS_ALLOWED_ORIGINS=https://madcamp-picknic.vercel.app,http://localhost:5173`.
 - REST 키는 프론트/VITE 환경 변수에 넣지 마세요.
@@ -32,7 +39,7 @@ npm run lint
 |---|---|
 | 닉네임, 알러지 입력 | POST /api/sessions, POST /api/sessions/{id}/join |
 | 출발 위치, 이동 가능 거리 | POST /api/sessions/{id}/settings (방장) |
-| 방 코드, QR, 참여자 | GET /api/sessions/{id} (폴링) |
+| 방 코드, 참여자 | GET /api/sessions/{id} (폴링) |
 | 내보내기, 시작 | POST /kick, POST /start (방장) |
 | 메뉴 스와이프, 라운드 완료 | GET /cards?round=N, POST /swipes |
 | 즉시 종료 | POST /finish (방장) |

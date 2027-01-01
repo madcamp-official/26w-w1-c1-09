@@ -19,10 +19,21 @@
 }
 body {
   margin: 0;
+  font-family: inherit;
+}
+#root {
+  font-family: inherit;
 }
 button,
-input {
+input,
+textarea,
+select,
+optgroup {
   font: inherit;
+}
+.phone,
+.phone * {
+  font-family: inherit;
 }
 button {
   cursor: pointer;

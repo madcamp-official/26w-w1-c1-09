@@ -19,52 +19,6 @@
   background: var(--blue);
   color: #fff;
 }
-.status {
-  height: 59px;
-  flex-shrink: 0;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 0 28px;
-  font-weight: 600;
-  font-size: 16px;
-}
-.status.modern {
-  height: 54px;
-  padding: 0 32px 0 52px;
-  font-size: 17px;
-}
-.status-icons {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.status-icons img {
-  width: auto;
-}
-.battery {
-  width: 25px;
-  height: 13px;
-  border: 1px solid currentColor;
-  border-radius: 4px;
-  display: flex;
-  align-items: center;
-  padding: 1px;
-  position: relative;
-}
-.battery i {
-  width: 21px;
-  height: 9px;
-  border-radius: 2.5px;
-  background: currentColor;
-  display: block;
-}
-.battery img {
-  position: absolute;
-  right: -3px;
-  width: 2px;
-  height: 5px;
-}
 .indicator {
   height: 21px;
   display: flex;
@@ -315,12 +269,6 @@
   margin-top: 52px;
   font-size: 20px !important;
 }
-.qr {
-  width: 220px;
-  height: 220px;
-  align-self: center;
-  object-fit: contain;
-}
 .invite-link {
   font-size: 12px;
 }
@@ -476,14 +424,6 @@
   }
 }
 @media (max-width: 499px) {
-  .status {
-    height: max(36px, env(safe-area-inset-top));
-    visibility: hidden;
-  }
-  .status.modern {
-    height: max(36px, env(safe-area-inset-top));
-    visibility: hidden;
-  }
   .indicator {
     height: max(16px, env(safe-area-inset-bottom));
     visibility: hidden;
@@ -575,7 +515,7 @@
 .stage-wait .room-title, .stage-result .room-title { margin: 68px 0 20px !important; }
 .stage-wait .list-heading { margin-top: 20px; }
 .stage-swipe { background: linear-gradient(161deg,#95bbea -3.4%,#d3e6fe 126.84%); }
-.light-status .status, .light-status .indicator { color: white; }
+.light-status .indicator { color: white; }
 .stage-swipe .screen { overflow: hidden; padding-top: 39px; }
 .stage-swipe .progress { gap: 10px; margin-bottom: 34px; }
 .stage-swipe .progress span { height: 4px; background: #12121233; transition: background .15s; }
@@ -616,8 +556,8 @@
 @media (max-width: 499px) {
   #root { display: block; }
   .phone { min-height: 100dvh; max-width: 100%; }
-  .screen.modern { padding-bottom: max(24px, env(safe-area-inset-bottom)); }
-  .stage-swipe .screen { padding-top: 20px; }
+  .screen.modern { padding-top: calc(24px + env(safe-area-inset-top)); padding-bottom: max(24px, env(safe-area-inset-bottom)); }
+  .stage-swipe .screen { padding-top: calc(20px + env(safe-area-inset-top)); }
   .swipe-hint { margin-bottom: 12px; }
   .stage-wait .room-title, .stage-result .room-title, .problem-title { margin-top: 40px !important; }
   .screen .back { margin-bottom: 25px; }
