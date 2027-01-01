@@ -16,7 +16,8 @@ public final class SessionDtos {
     public record JoinRequest(
             String participantId, // 재입장 시 기존 ID 전달, 신규면 null/생략
             String nickname,
-            List<String> allergens // 예: ["달걀", "갑각류"]
+            List<String> allergens, // 예: ["달걀", "갑각류"]
+            String userKey // 선택: 브라우저 localStorage UUID (추후 취향 누적용)
     ) {
     }
 
@@ -24,7 +25,14 @@ public final class SessionDtos {
             String sessionId,
             String participantId,
             String nickname,
-            List<String> allergens
+            List<String> allergens,
+            boolean isHost,
+            String userKey
+    ) {
+    }
+
+    public record HostActionRequest(
+            String participantId
     ) {
     }
 
@@ -32,17 +40,24 @@ public final class SessionDtos {
             String participantId,
             String nickname,
             List<String> allergens,
+            boolean isHost,
             boolean round1Done,
-            boolean round2Done
+            boolean round2Done,
+            boolean round3Done
     ) {
     }
 
     public record SessionStatusResponse(
             String sessionId,
             String status,
+            int currentRound,
+            String hostParticipantId,
             int participantCount,
+            int currentRoundDoneCount,
             List<ParticipantSummary> participants,
-            Long finalMenuId
+            Long finalMenuId,
+            String finalSearchKeyword,
+            String matchType
     ) {
     }
 
@@ -55,6 +70,8 @@ public final class SessionDtos {
             List<String> ingredients,
             String cooking,
             List<String> allergens,
+            List<String> venueTypes,
+            String searchKeyword,
             String imageUrl,
             String selectionReason
     ) {
@@ -85,14 +102,20 @@ public final class SessionDtos {
             String sessionId,
             String participantId,
             int round,
-            int savedCount
+            int savedCount,
+            String sessionStatus,
+            int currentRound,
+            boolean roundAdvanced
     ) {
     }
 
     public record ResultResponse(
             String sessionId,
-            String matchType, // UNANIMOUS | COMPROMISE | NO_MATCH
+            String matchType, // UNANIMOUS | VENUE_COMPROMISE | COMPROMISE | NO_MATCH
             String reason,
+            String searchKeyword,
+            String recommendedVenueType,
+            List<String> matchedMenuNames,
             int totalParticipants,
             int respondedParticipants,
             List<String> appliedAllergens,

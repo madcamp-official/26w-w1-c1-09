@@ -134,6 +134,9 @@ public class KakaoMapService {
             return requestedMenuName.trim();
         }
         ResultResponse result = sessionService.getResult(sessionId);
+        if (result.searchKeyword() != null && !result.searchKeyword().isBlank()) {
+            return result.searchKeyword();
+        }
         if (result.recommendedMenu() == null || result.recommendedMenu().name() == null) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
