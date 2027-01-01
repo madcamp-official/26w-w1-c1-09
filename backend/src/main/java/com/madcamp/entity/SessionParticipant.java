@@ -36,6 +36,9 @@ public class SessionParticipant {
     private String allergens;
 
     private String userKey;
+    private String actionToken;
+    private Long agreedProposalId;
+    public void agree(Long menuId) { this.agreedProposalId = menuId; }
 
     @Column(nullable = false)
     private LocalDateTime joinedAt;
@@ -47,6 +50,7 @@ public class SessionParticipant {
         this.allergens = (allergens == null) ? "" : allergens;
         this.userKey = (userKey == null || userKey.isBlank()) ? null : userKey.trim();
         this.joinedAt = LocalDateTime.now();
+        this.actionToken = java.util.UUID.randomUUID().toString();
     }
 
     public void updateInfo(String nickname, String allergens, String userKey) {

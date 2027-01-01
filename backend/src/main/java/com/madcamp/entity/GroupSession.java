@@ -42,6 +42,10 @@ public class GroupSession {
     private Double lat;
     private Double lng;
     private Integer radiusMeters;
+    private String locationQuery;
+    private Long proposalMenuId;
+    private String rejectedProposalIds;
+    private Boolean searchApproved;
 
     @Column(nullable = false)
     private LocalDateTime createdAt;
@@ -64,8 +68,7 @@ public class GroupSession {
         this.status = switch (round) {
             case 1 -> Status.ROUND1;
             case 2 -> Status.ROUND2;
-            case 3 -> Status.ROUND3;
-            default -> throw new IllegalArgumentException("지원하지 않는 라운드입니다: " + round);
+            default -> Status.ROUND3;
         };
     }
 
@@ -78,6 +81,28 @@ public class GroupSession {
         this.recommendationReason = recommendationReason;
         this.status = Status.DONE;
     }
+
+    public void configure(String query, Double lat, Double lng, int radius) {
+        this.locationQuery = query;
+        this.lat = lat;
+        this.lng = lng;
+        this.radiusMeters = radius;
+    }
+
+    public void propose(Long menuId) {
+        this.proposalMenuId = menuId;
+        this.searchApproved = false;
+    }
+
+    public void rejectProposal() {
+        if (proposalMenuId != null) {
+            rejectedProposalIds = (rejectedProposalIds == null ? "" : rejectedProposalIds)
+                    + proposalMenuId + ",";
+        }
+        propose(null);
+    }
+
+    public void approveSearch() { this.searchApproved = true; }
 
     public void setLocation(double lat, double lng, int radiusMeters) {
         this.lat = lat;

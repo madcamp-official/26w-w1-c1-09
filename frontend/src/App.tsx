@@ -11,34 +11,34 @@ import type {
 import {
   getRoom,
   getSwipes,
-  getUserKey,
-  read,
   saveRoom,
   swipeKey,
   write,
 } from "./storage";
-import type { Profile, HistoryItem } from "./storage";
 import {
   Shell,
   Button,
   Chips,
   MenuImage,
-  Placeholder,
   QR,
   copyText,
   logo,
   closeIcon,
 } from "./components";
-import { Account, ALLERGENS } from "./Account";
-import type { AccountPage } from "./Account";
 import MapPreview, { currentAddress, resolvePlace } from "./Map";
+import loader from "./assets/loader.svg";
+import dislikeIcon from "./assets/dislike.svg";
+import likeIcon from "./assets/like.svg";
+import dislikeActive from "./assets/dislike-active.svg";
+import likeActive from "./assets/like-active.svg";
 import locationIcon from "./assets/33-868-imgIconCurrentLocation.svg";
 import "./App.css";
 
 type Stage =
   | "home"
+  | "group-choice"
+  | "distance"
   | "join-code"
-  | "invite"
   | "join"
   | "allergy"
   | "location"
@@ -47,11 +47,9 @@ type Stage =
   | "wait"
   | "compromise"
   | "no-match"
-  | "direct"
   | "searching"
   | "result"
-  | "empty"
-  | "account";
+  | "empty";
 const getCode = () =>
   (new URLSearchParams(location.search).get("room") || "").trim().toUpperCase();
 const firstCode = getCode();
@@ -82,20 +80,8 @@ function App() {
     saved?.identity || null,
   );
   const [status, setStatus] = useState<SessionStatus | null>(null);
-  const [profile, setProfileState] = useState<Profile | null>(() =>
-    read("profile", null),
-  );
-  const [history, setHistory] = useState<HistoryItem[]>(() =>
-    read("history", []),
-  );
-  const [accountPage, setAccountPage] = useState<AccountPage>("login");
-  const [accountReturn, setAccountReturn] = useState<Stage>("home");
-  const [nickname, setNickname] = useState(
-    saved?.identity.nickname || profile?.nickname || "",
-  );
-  const [allergens, setAllergens] = useState<string[]>(
-    saved?.identity.allergens || profile?.allergens || [],
-  );
+  const [nickname, setNickname] = useState(saved?.identity.nickname || "");
+  const [allergens, setAllergens] = useState<string[]>(saved?.identity.allergens || []);
   const [restriction, setRestriction] = useState("");
   const [locationQuery, setLocationQuery] = useState(saved?.location || "");
   const [radius, setRadius] = useState(saved?.radius || 1000);
@@ -116,6 +102,12 @@ function App() {
   const [showQR, setShowQR] = useState(false);
   const [manualCode, setManualCode] = useState("");
   const pointer = useRef<number | null>(null);
+  const [drag, setDrag] = useState(0);
+  const [sendingVote, setSendingVote] = useState(false);
+  const voteLock = useRef(false);
+  const searchStarted = useRef("");
+  const doneResult = useRef("");
+  const [voteError, setVoteError] = useState("");
   const lock = useRef(false);
   const [loadVersion, setLoadVersion] = useState(0);
 
@@ -123,34 +115,6 @@ function App() {
     setError("");
     setCopied("");
     setStage(next);
-  }
-  function setProfile(value: Profile | null) {
-    setProfileState(value);
-    write("profile", value);
-    if (value) {
-      setNickname(value.nickname);
-      setAllergens(value.allergens);
-    }
-  }
-  function clearHistory() {
-    setHistory([]);
-    write("history", []);
-  }
-  function saveHistory(menu: MenuCard | null) {
-    if (!profile?.remember || !menu) return;
-    setHistory((previous) => {
-      const next = [
-        { menu, date: new Date().toISOString() },
-        ...previous,
-      ].slice(0, 50);
-      write("history", next);
-      return next;
-    });
-  }
-  function account(page: AccountPage) {
-    setAccountReturn(stage);
-    setAccountPage(page);
-    go("account");
   }
   async function action(fn: () => Promise<void>) {
     if (lock.current) return;
@@ -167,6 +131,8 @@ function App() {
     }
   }
   function home() {
+    searchStarted.current = "";
+    doneResult.current = "";
     setRoomUrl("");
     setRoom("");
     setIdentity(null);
@@ -179,6 +145,7 @@ function App() {
     setRestaurantResult(null);
     setLocationQuery("");
     setOrigin(null);
+    setRadius(1000);
     setPollError("");
     setShowQR(false);
     go("home");
@@ -211,57 +178,15 @@ function App() {
   function toggleAllergen(a: string) {
     setAllergens((v) => (v.includes(a) ? v.filter((x) => x !== a) : [...v, a]));
   }
-  async function newSession(selectedMode: "solo" | "group", direct = false) {
-    const created = await api.create();
-    const data = await api.join(created.sessionId, {
-      nickname:
-        profile?.nickname ||
-        nickname.trim() ||
-        (selectedMode === "group" ? "방장" : "나"),
-      allergens: allRestrictions(),
-      userKey: profile?.remember ? getUserKey() : undefined,
-    });
+  async function newSession(selectedMode: "solo" | "group") {
+    home();
     setMode(selectedMode);
-    setResult(null);
-    setChosen(null);
-    setRestaurantResult(null);
-    setStatus(null);
-    setCardRound(0);
-    setCards([]);
-    setCardIndex(0);
-    setOverrideKeyword(undefined);
-    setShowQR(false);
-    storeIdentity(data, selectedMode, "", 1000);
-    setLocationQuery("");
-    setOrigin(null);
-    setRadius(1000);
-    setNickname(data.nickname);
-    if (selectedMode === "group") {
-      go("invite");
-      return;
-    }
-    if (direct) {
-      go("direct");
-      return;
-    }
-    // Personal mode is a one-participant server session, with identical safety/filtering rules.
-    go("allergy");
+    setNickname("");
+    setAllergens([]);
+    setRestriction("");
+    go("join");
   }
-  function startSolo() {
-    const compatible = history.filter(
-      (item) => !item.menu.allergens.some((a) => allergens.includes(a)),
-    );
-    const frequent = compatible.find(
-      (item) =>
-        compatible.filter((x) => x.menu.id === item.menu.id).length >= 2,
-    );
-    if (profile?.remember && frequent) {
-      setChosen(frequent.menu);
-      go("direct");
-      return;
-    }
-    void action(() => newSession("solo"));
-  }
+  function startSolo() { void action(() => newSession("solo")); }
   async function openInvite(code: string) {
     if (!validCode(code)) throw Error("올바른 4자리 방 코드를 입력해 주세요.");
     const state = await api.status(code);
@@ -285,27 +210,21 @@ function App() {
     }
   }
   async function submitAllergy() {
-    if (!room) throw Error("방을 먼저 생성하거나 참여해 주세요.");
-    const name = nickname.trim() || (mode === "solo" ? "나" : "");
+    const name = nickname.trim();
     if (!name) throw Error("닉네임을 입력해 주세요.");
-    const data = await api.join(room, {
-      participantId: identity?.participantId,
-      nickname: name,
+    const code = room || (await api.create()).sessionId;
+    const data = await api.join(code, {
+      participantId: identity?.participantId, nickname: name,
       allergens: allRestrictions(),
-      userKey: profile?.remember ? getUserKey() : undefined,
     });
     storeIdentity(data, mode);
-    if (mode === "solo") {
-      const state = await api.start(room, data.participantId);
-      setStatus(state);
-      go("lobby");
-    } else if (data.isHost) {
-      go("location");
-    } else go("lobby");
+    setStatus(await api.status(code));
+    if (data.isHost) go("location");
+    else go("lobby");
   }
   // Poll only active gameplay/lobby routes. Never call result before DONE: server may finalize early.
   useEffect(() => {
-    if (!room || !["invite", "join", "lobby", "swipe", "wait"].includes(stage))
+    if (!room || !["join", "lobby", "swipe", "wait", "compromise", "no-match"].includes(stage))
       return;
     let active = true,
       timer: number;
@@ -315,6 +234,11 @@ function App() {
         if (active) {
           setStatus(next);
           setPollError("");
+          if (identity && next.sessionId === identity.sessionId && !next.participants.some(p => p.participantId === identity.participantId)) {
+            write("room:" + room, null);
+            home();
+            setError("방에서 내보내졌어요.");
+          }
         }
       } catch (e) {
         if (active) setPollError(errorText(e));
@@ -327,99 +251,86 @@ function App() {
       active = false;
       clearTimeout(timer);
     };
-  }, [room, stage]);
-  // Server controls the round; local storage stores this browser's answered card IDs for reload.
+  }, [room, stage, identity]);
+  // Polling is the source of truth for shared stages, settings and proposal votes.
   useEffect(() => {
-    if (
-      !identity ||
-      !status ||
-      status.sessionId !== identity.sessionId ||
-      !["lobby", "swipe", "wait"].includes(stage)
-    )
-      return;
+    if (!identity || !status || status.sessionId !== identity.sessionId ||
+        !["lobby", "swipe", "wait", "compromise", "no-match"].includes(stage)) return;
+    const participant = status.participants.find(p => p.participantId === identity.participantId);
+    if (!participant) return;
     let active = true;
     if (status.status === "DONE") {
-      void api
-        .result(identity.sessionId)
-        .then((data) => {
+      const key = room + ":" + status.currentRound;
+      if (doneResult.current !== key || (stage === "lobby" || stage === "swipe")) {
+        void api.result(room).then(data => {
           if (!active) return;
+          doneResult.current = key;
           setResult(data);
           setChosen(data.recommendedMenu);
-          setOverrideKeyword(undefined);
-          const personalVotes = [1, 2, 3].flatMap((round) =>
-            getSwipes(identity, round),
-          );
-          if (
-            data.matchType === "NO_MATCH" ||
-            (!data.recommendedMenu && !data.searchKeyword) ||
-            (mode === "solo" &&
-              personalVotes.length > 0 &&
-              !personalVotes.some((v) => v.liked))
-          ) {
-            go("no-match");
-            return;
-          }
-          if (data.matchType !== "UNANIMOUS" && mode === "group") {
-            go("compromise");
-            return;
-          }
-          go("location");
-        })
-        .catch((e) => {
-          if (active) setError(errorText(e));
-        });
-      return () => {
-        active = false;
-      };
+          go("wait");
+        }).catch(e => { if (active) setError(errorText(e)); });
+        return () => { active = false; };
+      }
+      if (!result) return;
+      if (mode === "solo") {
+        if (!result.recommendedMenu || result.matchType === "NO_MATCH" ||
+            !Array.from({ length: status.currentRound }, (_, i) => getSwipes(identity, i + 1)).flat().some(v => v.liked)) {
+          if (stage !== "no-match") go("no-match");
+          return;
+        }
+        if (stage !== "wait") return;
+        void action(() => search(status.radiusMeters || radius, result.searchKeyword, result.recommendedMenu, room, status.location || locationQuery));
+        return;
+      }
+      if (status.searchApproved) {
+        if (lock.current || busy) return;
+        const searchKey = key + ":" + (status.proposal?.id || "unanimous");
+        if (searchStarted.current === searchKey) return;
+        searchStarted.current = searchKey;
+        const query = status.location || locationQuery;
+        const distance = status.radiusMeters || radius;
+        const sharedOrigin = status.lat != null && status.lng != null ? { inputQuery: query, placeName: query, addressName: query, lat: status.lat, lng: status.lng } : null;
+        const menu = status.proposal || result.recommendedMenu;
+        const keyword = status.proposal?.searchKeyword || result.searchKeyword;
+        setChosen(menu);
+        setOverrideKeyword(keyword);
+        setLocationQuery(query);
+        setRadius(distance);
+        setOrigin(sharedOrigin);
+        void action(() => search(distance, keyword, menu, room, query, sharedOrigin));
+      } else if (result.matchType !== "UNANIMOUS") {
+        if (stage !== (status.proposal ? "compromise" : "no-match")) go(status.proposal ? "compromise" : "no-match");
+      } else if (stage !== "wait") go("wait");
+      return;
     }
-    if (status.status === "WAITING") return;
+    if (status.status === "WAITING") {
+      if (identity.isHost && !status.location && stage === "lobby") go("location");
+      return;
+    }
     const round = status.currentRound;
-    const participant = status.participants.find(
-      (p) => p.participantId === identity.participantId,
-    );
-    const done =
-      round === 1
-        ? participant?.round1Done
-        : round === 2
-          ? participant?.round2Done
-          : participant?.round3Done;
+    const done = participant.currentRoundDone ?? (round === 1 ? participant.round1Done : round === 2 ? participant.round2Done : participant.round3Done);
     if (done) {
       if (stage !== "wait") go("wait");
       return;
     }
     if (cardRound === round && cards.length) {
-      if (stage === "lobby") go("swipe");
+      if (stage !== "swipe" && cardIndex < cards.length) go("swipe");
       return;
     }
-    void api
-      .cards(identity.sessionId, round)
-      .then((data) => {
-        if (!active) return;
-        const answered = new Set(
-          getSwipes(identity, round).map((x) => x.menuId),
-        );
-        const next = data.cards.findIndex((c) => !answered.has(c.id));
-        setCards(data.cards);
-        setCardRound(round);
-        setCardIndex(next < 0 ? data.cards.length : next);
-        go(next < 0 ? "wait" : "swipe");
-      })
-      .catch((e) => {
-        if (active) setError(errorText(e));
-      });
-    return () => {
-      active = false;
-    };
-    // This effect is cancelled only if the relevant server stage/identity changes.
-  }, [
-    identity,
-    status?.sessionId,
-    status?.status,
-    status?.currentRound,
-    stage,
-    cardRound,
-    loadVersion,
-  ]);
+    void api.cards(room, round).then(data => {
+      if (!active) return;
+      const answered = new Set(getSwipes(identity, round).map(x => x.menuId));
+      const next = data.cards.findIndex(c => !answered.has(c.id));
+      setCards(data.cards);
+      setCardRound(round);
+      setCardIndex(next < 0 ? data.cards.length : next);
+      setDrag(0);
+      go(next < 0 ? "wait" : "swipe");
+    }).catch(e => { if (active) setError(errorText(e)); });
+    return () => { active = false; };
+  }, [identity, status?.sessionId, status?.status, status?.currentRound, status?.currentRoundDoneCount,
+      status?.searchApproved, status?.proposal?.id, stage, cardRound, loadVersion, result, busy]);
+
   async function vote(liked: boolean) {
     if (!identity || !cards[cardIndex] || !cardRound) return;
     const card = cards[cardIndex];
@@ -448,27 +359,29 @@ function App() {
   async function search(
     distance = radius,
     keyword = overrideKeyword,
-    menu = chosen,
+    _menu = chosen,
     useRoom = room,
+    query = locationQuery,
+    coordinates = origin,
   ) {
-    if (!locationQuery.trim()) throw Error("출발 위치를 입력해 주세요.");
+    if (!query.trim()) throw Error("출발 위치를 입력해 주세요.");
     setRadius(distance);
     go("searching");
     try {
       const response = await api.restaurants(
         useRoom,
-        locationQuery.trim(),
+        query.trim(),
         distance,
         keyword,
+        coordinates,
       );
       setRestaurantResult(response);
       setOrigin(response.origin);
       setRestaurantIndex(0);
       if (identity)
-        saveRoom({ identity, mode, location: locationQuery, radius: distance });
+        saveRoom({ identity, mode, location: query, radius: distance });
       // Kakao distances are straight-line distances; don't label them as walking distance.
       if (response.restaurants.length) {
-        saveHistory(menu);
         go("result");
       } else go("empty");
     } catch (e) {
@@ -478,25 +391,37 @@ function App() {
   }
   async function confirmLocation() {
     if (!locationQuery.trim()) throw Error("출발 위치를 입력해 주세요.");
-    if (!result && !chosen && mode === "group" && status?.status !== "DONE") {
-      if (identity)
-        saveRoom({ identity, mode, location: locationQuery, radius });
+    if (import.meta.env.VITE_KAKAO_MAP_KEY && !origin) setOrigin(await resolvePlace(locationQuery));
+    go("distance");
+  }
+  async function confirmDistance() {
+    if (!locationQuery.trim()) throw Error("출발 위치를 입력해 주세요.");
+    if (identity && status?.status === "WAITING") {
+      const next = await api.settings(room, identity.participantId, locationQuery, radius, origin);
+      setStatus(next);
+      saveRoom({ identity, mode, location: locationQuery, radius });
+      if (mode === "solo") setStatus(await api.start(room, identity.participantId));
       go("lobby");
-      return;
-    }
-    if (!room || !identity) {
+    } else if (identity && result) {
+      if (identity.isHost) setStatus(await api.settings(room, identity.participantId, locationQuery, radius, origin));
+      await search(radius, overrideKeyword || result.searchKeyword, chosen);
+    } else {
       const created = await api.create();
-      const data = await api.join(created.sessionId, {
-        nickname: profile?.nickname || "나",
-        allergens: allRestrictions(),
-        userKey: profile?.remember ? getUserKey() : undefined,
-      });
+      const data = await api.join(created.sessionId, { nickname: nickname || "나", allergens: allRestrictions() });
       setMode("solo");
       storeIdentity(data, "solo");
       await search(radius, chosen?.searchKeyword, chosen, created.sessionId);
-      return;
     }
-    await search();
+  }
+  async function animateVote(liked: boolean) {
+    if (busy || voteLock.current) return;
+    voteLock.current = true;
+    setSendingVote(true);
+    setVoteError("");
+    setDrag(liked ? 440 : -440);
+    await new Promise(resolve => window.setTimeout(resolve, 220));
+    try { await vote(liked); } catch(e) { setVoteError(errorText(e)); }
+    finally { voteLock.current = false; setDrag(0); setSendingVote(false); }
   }
   async function copy(value: string, label: string) {
     try {
@@ -506,17 +431,10 @@ function App() {
       setError(errorText(e));
     }
   }
-  function chooseCompromise(menu: MenuCard | null = chosen) {
-    setChosen(menu);
-    setOverrideKeyword(
-      menu !== result?.recommendedMenu ? menu?.searchKeyword : undefined,
-    );
-    go("location");
-  }
   const card = cards[cardIndex];
-  const roundTotal =
-    cardRound >= 3 ? 15 : mode === "solo" && cardRound <= 1 ? 5 : 10;
-  const progress = (cardRound - 1) * 5 + cardIndex + 1;
+  const proposal = status?.proposal;
+  const agreedCount = status?.participants.filter(p => p.agreedProposalId === proposal?.id).length || 0;
+  const alreadyAgreed = !!proposal && status?.participants.some(p => p.participantId === identity?.participantId && p.agreedProposalId === proposal.id);
   const selectedRestaurant = restaurantResult?.restaurants[restaurantIndex];
   const displayMenu =
     result?.matchType === "VENUE_COMPROMISE" && !overrideKeyword
@@ -524,74 +442,34 @@ function App() {
       : chosen?.name || result?.searchKeyword;
   const showError =
     error ||
-    (["invite", "join", "lobby", "swipe", "wait"].includes(stage)
+    (["join", "lobby", "swipe", "wait", "compromise", "no-match"].includes(stage)
       ? pollError
       : "");
-  const isModern = (stage === "home" && !profile) || stage === "invite";
+  const isBrand = stage === "home" || stage === "group-choice";
   const backHome = (
     <button className="plain back" onClick={home}>
-      ‹ 홈
+      <img src={closeIcon} width="20" height="20" alt="닫기" />
     </button>
   );
   return (
-    <Shell modern={isModern} brand={stage === "home" && !profile}>
-      {stage === "home" &&
-        (profile ? (
-          <>
-            <div className="swipe-head">
-              <button className="plain" onClick={() => account("profile")}>
-                ◯ 마이
-              </button>
-              <span className="muted">{profile.nickname}님</span>
-            </div>
-            <h1>오늘 뭐 먹지?</h1>
-            <p className="muted">함께 또는 혼자, 메뉴를 정해요</p>
-            <Placeholder label="× 서비스 일러스트" height={220} />
-            <div className="actions">
-              <Button
-                onClick={() => void action(() => newSession("group"))}
-                disabled={busy}
-              >
-                그룹으로 정하기
-              </Button>
-              <Button variant="secondary" onClick={startSolo} disabled={busy}>
-                혼자 추천받기
-              </Button>
-              <button className="link center" onClick={() => go("join-code")}>
-                방 코드로 참여하기
-              </button>
-            </div>
-          </>
-        ) : (
-          <>
-            <img
-              className="brand-logo"
-              src={logo}
-              width="173"
-              height="60"
-              alt="PICKNIC"
-            />
-            <div className="actions">
-              <Button
-                onClick={() => void action(() => newSession("group"))}
-                disabled={busy}
-              >
-                그룹으로 정하기
-              </Button>
-              <Button variant="secondary" onClick={startSolo} disabled={busy}>
-                혼자 추천받기
-              </Button>
-              <div className="extra">
-                <button className="link" onClick={() => go("join-code")}>
-                  방 코드로 참여
-                </button>
-                <button className="link" onClick={() => account("login")}>
-                  로그인
-                </button>
-              </div>
-            </div>
-          </>
-        ))}
+    <Shell modern brand={isBrand} stage={stage} lightStatus={stage === "swipe"}>
+      {isBrand && <>
+        <img className="brand-logo" src={logo} width="173" height="60" alt="PICKNIC" />
+        <div className="actions">
+          <Button onClick={() => go("group-choice")}>그룹으로 정하기</Button>
+          <Button variant="secondary" onClick={startSolo}>혼자 추천받기</Button>
+          <div className="extra">
+            <button className="link" onClick={() => go("join-code")}>방 코드로 참여</button>
+          </div>
+        </div>
+        {stage === "group-choice" && <div className="sheet-shade" onClick={() => go("home")}>
+          <div role="dialog" aria-modal="true" aria-label="그룹으로 정하기" className="group-sheet" onClick={e => e.stopPropagation()}>
+            <div className="sheet-handle" />
+            <Button variant="blue" onClick={() => void action(() => newSession("group"))}>그룹 새로 생성하기</Button>
+            <Button variant="blue-outline" onClick={() => go("join-code")}>방 코드로 참여하기</Button>
+          </div>
+        </div>}
+      </>}
       {stage === "join-code" && (
         <>
           {backHome}
@@ -616,640 +494,141 @@ function App() {
           </div>
         </>
       )}
-      {stage === "invite" && (
-        <>
-          <button
-            className="plain close-icon"
-            aria-label="홈으로 돌아가기"
-            onClick={home}
-          >
-            <img src={closeIcon} alt="" />
-          </button>
-          {showQR ? (
-            <>
-              <h1 className="room-title">친구를 초대하세요</h1>
-              <p className="muted center">QR 코드나 링크로 바로 참여해요</p>
-              <QR url={roomUrl(room)} />
-              <input
-                className="input invite-link"
-                readOnly
-                value={roomUrl(room)}
-                aria-label="초대 링크"
-              />
-              <Button
-                variant="blue-outline"
-                onClick={() => void copy(roomUrl(room), "링크")}
-              >
-                링크 복사
-              </Button>
-            </>
-          ) : (
-            <>
-              <h1 className="room-title">친구를 초대하세요!</h1>
-              <div className="code-grid" aria-label={"방 코드 " + room}>
-                {room.split("").map((letter, i) => (
-                  <span key={i}>{letter}</span>
-                ))}
-              </div>
-              <Button
-                variant="blue-outline"
-                onClick={() => void copy(room, "방 코드")}
-              >
-                방 코드 복사하기
-              </Button>
-            </>
-          )}
-          <button
-            className="link muted center"
-            onClick={() => setShowQR((v) => !v)}
-          >
-            {showQR ? "방 코드 보기" : "QR · 초대 링크 보기"}
-          </button>
-          {copied && (
-            <p className="muted center" role="status">
-              {copied}
-            </p>
-          )}
-          <h3 className="friends-title">함께할 친구들</h3>
-          {status?.participants
-            .filter((p) => p.participantId !== identity?.participantId)
-            .map((p) => (
-              <div className="row" key={p.participantId}>
-                {p.nickname}
-              </div>
-            ))}
-          <div className="actions">
-            <Button
-              variant="blue"
-              onClick={() =>
-                go(
-                  (status?.status && status.status !== "WAITING") ||
-                    locationQuery
-                    ? "lobby"
-                    : "allergy",
-                )
-              }
-            >
-              다음으로
-            </Button>
-          </div>
-        </>
-      )}
-      {stage === "join" && (
-        <>
-          {backHome}
-          <h1>
-            {status?.participants.find((p) => p.isHost)?.nickname || "친구"}님이
-            초대했어요
-          </h1>
-          <p className="muted">
-            함께 먹을 메뉴를 골라요 · 참여 중 {status?.participantCount ?? 0}명
-          </p>
-          <Placeholder label="그룹 초대 이미지" height={220} />
-          <input
-            className="input"
-            value={nickname}
-            placeholder="닉네임"
-            aria-label="닉네임"
-            onChange={(e) => setNickname(e.target.value)}
-          />
-          <div className="actions">
-            <Button
-              disabled={!nickname.trim() || status?.status !== "WAITING"}
-              onClick={() => go("allergy")}
-            >
-              비회원으로 참여
-            </Button>
-            <Button variant="secondary" onClick={() => account("login")}>
-              로그인하고 참여
-            </Button>
-          </div>
-        </>
-      )}
-      {stage === "allergy" && (
-        <>
-          {backHome}
-          <h1>먹으면 안 되는 게 있나요?</h1>
-          <p className="muted">선택한 재료가 든 메뉴는 제외돼요</p>
-          {(identity?.isHost || mode === "solo") && (
-            <input
-              className="input"
-              value={nickname}
-              placeholder="닉네임"
-              aria-label="닉네임"
-              onChange={(e) => setNickname(e.target.value)}
-            />
-          )}
-          <p className="field-label">알레르기 유발 성분</p>
-          <Chips
-            items={ALLERGENS}
-            selected={allergens}
-            onToggle={toggleAllergen}
-          />
-          <p className="field-label">식이 제한</p>
-          <input
-            className="input"
-            placeholder="직접 입력 (선택)"
-            aria-label="식이 제한"
-            value={restriction}
-            onChange={(e) => setRestriction(e.target.value)}
-          />
-          <p className="notice">
-            직접 입력한 조건은 서버 메뉴 태그와 일치할 때 적용돼요. 실제 음식의
-            알레르기 정보는 방문 전 확인하세요.
-          </p>
-          <div className="actions">
-            <Button disabled={busy} onClick={() => void action(submitAllergy)}>
-              입력 완료
-            </Button>
-            <p className="muted small center">없으면 선택 없이 진행</p>
-          </div>
-        </>
-      )}
-      {stage === "location" && (
-        <>
-          {backHome}
-          <h1>어디서 출발하나요?</h1>
-          <p className="muted">
-            {mode === "group" && !result
-              ? "방장이 한 번만 설정해요"
-              : "출발 위치와 이동 가능 거리를 정해요"}
-          </p>
-          <div className="input-row">
-            <input
-              className="input"
-              aria-label="출발 위치"
-              placeholder="⌕ 출발 위치 검색"
-              value={locationQuery}
-              onChange={(e) => {
-                setLocationQuery(e.target.value);
-                setOrigin(null);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && import.meta.env.VITE_KAKAO_MAP_KEY)
-                  void action(async () =>
-                    setOrigin(await resolvePlace(locationQuery)),
-                  );
-              }}
-            />
-            <button
-              className="icon-button"
-              aria-label="현재 위치"
-              disabled={busy}
-              onClick={() =>
-                void action(async () => {
-                  const place = await currentAddress();
-                  setOrigin(place);
-                  setLocationQuery(place.addressName);
-                })
-              }
-            >
-              <img src={locationIcon} width="24" height="24" alt="" />
-            </button>
-          </div>
-          {import.meta.env.VITE_KAKAO_MAP_KEY && (
-            <button
-              className="link muted"
-              disabled={busy || !locationQuery.trim()}
-              onClick={() =>
-                void action(async () =>
-                  setOrigin(await resolvePlace(locationQuery)),
-                )
-              }
-            >
-              지도에서 위치 확인
-            </button>
-          )}
-          <MapPreview origin={origin} radius={radius} />
-          {origin && (
-            <p className="muted location-summary">
-              {origin.placeName} · {origin.addressName}
-            </p>
-          )}
-          <p className="field-label">이동 가능 거리</p>
-          <Chips
-            items={["500m", "1km", "2km"]}
-            selected={[formatRadius(radius)]}
-            onToggle={(value) =>
-              setRadius(value === "500m" ? 500 : value === "1km" ? 1000 : 2000)
-            }
-          />
-          {mode === "group" && identity && !identity.isHost && (
-            <p className="notice">
-              방장의 출발 위치를 공유하는 API가 아직 없어 직접 입력해 주세요.
-            </p>
-          )}
-          <div className="actions">
-            <Button
-              disabled={busy || !locationQuery.trim()}
-              onClick={() => void action(confirmLocation)}
-            >
-              설정 완료
-            </Button>
-          </div>
-        </>
-      )}
-      {stage === "lobby" && (
-        <>
-          {backHome}
-          <h1>참여자 {status?.participantCount ?? 0}명</h1>
-          <p className="muted">모두 들어오면 시작하세요</p>
-          {status?.participants.map((p) => (
-            <div className="row" key={p.participantId}>
-              <span>
-                {p.nickname}
-                {p.isHost ? " (방장)" : ""}
-                {p.participantId === identity?.participantId ? " · 나" : ""}
-              </span>
-              <span>입장 완료</span>
+      {stage === "join" && <>
+        {backHome}
+        <h1>닉네임을 알려주세요</h1>
+        <label className="summary-label" htmlFor="nickname">닉네임</label>
+        <input className="large-input" id="nickname" value={nickname} placeholder="닉네임"
+          onChange={e => setNickname(e.target.value)} maxLength={30} onKeyDown={e => { if (e.key === "Enter" && nickname.trim()) go("allergy"); }} />
+        <div className="actions"><Button disabled={!nickname.trim() || busy} onClick={() => go("allergy")}>다음으로</Button></div>
+      </>}
+      {stage === "allergy" && <>
+        <button className="plain back" onClick={() => go("join")}><img src={closeIcon} width="20" height="20" alt="뒤로" /></button>
+        <h1>알러지가 있는 재료를<br/>선택해 주세요</h1>
+        <Chips items={["달걀","우유","밀","갑각류","대두","견과류","생선","없음"]}
+          selected={allergens.length ? allergens : ["없음"]}
+          onToggle={a => a === "없음" ? setAllergens([]) : toggleAllergen(a)}/>
+        <div className="summary-stack"><div><p>닉네임</p><strong>{nickname}</strong></div></div>
+        <div className="actions"><Button disabled={busy} onClick={() => void action(submitAllergy)}>다음으로</Button></div>
+      </>}
+      {stage === "location" && <>
+        {backHome}
+        <h1>어디서 출발하나요?</h1>
+        <div className="input-row location-input">
+          <input className="input" aria-label="출발 위치" placeholder="⌕ 출발 위치 검색" value={locationQuery}
+            onChange={e => { setLocationQuery(e.target.value); setOrigin(null); }}
+            onKeyDown={e => { if (e.key === "Enter" && locationQuery.trim()) void action(async () => setOrigin(await resolvePlace(locationQuery))); }} />
+          <button className="icon-button" aria-label="현재 위치" disabled={busy} onClick={() => void action(async () => {const place = await currentAddress();setOrigin(place);setLocationQuery(place.addressName);})}><img src={locationIcon} width="24" height="24" alt="" /></button>
+        </div>
+        <MapPreview origin={origin} radius={radius} label="카카오맵" />
+        {origin && <p className="muted small">{origin.addressName}</p>}
+        <div className="summary-stack"><div><p>알러지 재료</p><strong>{allRestrictions().join(", ") || "없음"}</strong></div><div><p>닉네임</p><strong>{nickname}</strong></div></div>
+        <div className="actions"><Button disabled={busy || !locationQuery.trim()} onClick={() => void action(confirmLocation)}>다음으로</Button></div>
+      </>}
+      {stage === "distance" && <>
+        <button className="plain back" onClick={() => go("location")}><img src={closeIcon} width="20" height="20" alt="뒤로" /></button>
+        <h1>이동 가능한 거리를<br/>알려주세요</h1>
+        <Chips items={["500m","1km","2km"]} selected={[formatRadius(radius)]} onToggle={value => setRadius(value === "500m" ? 500 : value === "1km" ? 1000 : 2000)} />
+        <div className="summary-stack"><div><p>출발 위치</p><strong>{locationQuery}</strong></div><div><p>알러지 재료</p><strong>{allRestrictions().join(", ") || "없음"}</strong></div><div><p>닉네임</p><strong>{nickname}</strong></div></div>
+        <div className="actions"><Button disabled={busy} onClick={() => void action(confirmDistance)}>다음으로</Button></div>
+      </>}
+      {stage === "lobby" && <>
+        {backHome}
+        <h1 className="room-title">친구를 초대하세요!</h1>
+        <div className="code-grid" aria-label={"방 코드 " + room}>{room.split("").map((letter,i) => <span key={i}>{letter}</span>)}</div>
+        <Button variant="blue-outline" onClick={() => void copy(room, "방 코드")}>방 코드 복사하기</Button>
+        <button className="link center muted small" onClick={() => setShowQR(v => !v)}>{showQR ? "QR 닫기" : "QR · 초대 링크 보기"}</button>
+        {showQR && <><QR url={roomUrl(room)}/><Button variant="blue-outline" onClick={() => void copy(roomUrl(room), "링크")}>링크 복사</Button></>}
+        {copied && <p className="muted small center" role="status">{copied}</p>}
+        <div className="list-heading"><h3>함께할 친구들</h3><span>총 {status?.participantCount ?? 0}명 참여 중</span></div>
+        <div className="row-list">{status?.participants.map(p => <div className={"row member " + (p.isHost ? "host" : "")} key={p.participantId}>
+          <span>{p.nickname}</span>{p.isHost ? <span className="member-tag">방장</span> : identity?.isHost && <button className="member-tag" disabled={busy} onClick={() => {
+            if (window.confirm(p.nickname + "님을 내보낼까요?")) void action(async () => setStatus(await api.kick(room,identity.participantId,p.participantId)));
+          }}>내보내기</button>}</div>)}</div>
+        <div className="actions">{identity?.isHost && status?.status === "WAITING" ? <>
+          <p className="muted small center">친구들이 모두 모이면 시작해 주세요.</p>
+          <Button disabled={busy} onClick={() => void action(async () => setStatus(await api.start(room,identity.participantId)))}>함께 시작하기</Button>
+        </> : <p className="muted small center">방장이 시작하면 자동으로 넘어가요.</p>}</div>
+      </>}
+      {stage === "swipe" && card && <>
+        <div className="progress" aria-label={cardIndex + 1 + "/" + cards.length}>
+          {cards.map((c,i) => <span key={c.id} className={i < cardIndex ? "filled" : i === cardIndex && drag ? (drag > 0 ? "liking" : "disliking") : ""} />)}
+        </div>
+        <div className="card-deck">
+          {cards[cardIndex + 1] && <div className="menu-card deck-next" aria-hidden="true"><MenuImage menu={cards[cardIndex+1]}/><h2>{cards[cardIndex+1].name}</h2></div>}
+          <div className={"menu-card deck-current " + (sendingVote ? "sending" : "")}
+            style={{ transform: `translateX(${drag}px) rotate(${drag / 25}deg)` }}
+            onPointerDown={e => { if (busy || sendingVote || (e.target as HTMLElement).closest("button")) return; pointer.current = e.clientX; e.currentTarget.setPointerCapture(e.pointerId); }}
+            onPointerMove={e => { if(pointer.current !== null) setDrag(e.clientX - pointer.current); }}
+            onPointerCancel={() => { pointer.current = null; setDrag(0); }}
+            onPointerUp={e => { if(pointer.current === null) return; const delta=e.clientX-pointer.current; pointer.current=null; if(Math.abs(delta)>60) void animateVote(delta>0); else setDrag(0); }}>
+            <MenuImage menu={card}/><h2>{card.name}</h2>
+            <div className="votes">
+              <button aria-label="별로예요" disabled={busy || sendingVote} className="vote" onClick={() => void animateVote(false)}><img src={drag < -40 ? dislikeActive : dislikeIcon} alt=""/></button>
+              <button aria-label="좋아요" disabled={busy || sendingVote} className="vote yes" onClick={() => void animateVote(true)}><img src={drag > 40 ? likeActive : likeIcon} alt=""/></button>
             </div>
-          ))}
-          <div className="actions">
-            {identity?.isHost && status?.status === "WAITING" ? (
-              <>
-                <Button
-                  disabled={busy}
-                  onClick={() =>
-                    void action(async () =>
-                      setStatus(await api.start(room, identity.participantId)),
-                    )
-                  }
-                >
-                  스와이프 시작 (방장)
-                </Button>
-                <Button variant="secondary" onClick={() => go("invite")}>
-                  초대 링크 다시 보기
-                </Button>
-              </>
-            ) : (
-              <p className="muted center">
-                {status?.status === "WAITING"
-                  ? "방장이 시작하면 자동으로 넘어가요"
-                  : "진행 상황을 불러오고 있어요"}
-              </p>
-            )}
-          </div>
-        </>
-      )}
-      {stage === "swipe" && card && (
-        <>
-          <div className="swipe-head">
-            <strong>메뉴 고르기</strong>
-            <span className="muted">
-              {progress} / {Math.max(roundTotal, progress)}
-            </span>
-          </div>
-          <div className="progress">
-            {Array.from({ length: Math.max(roundTotal, progress) }, (_, i) => (
-              <span key={i} className={i < progress ? "filled" : ""} />
-            ))}
-          </div>
-          <div
-            className="menu-card"
-            onPointerDown={(e) => {
-              pointer.current = e.clientX;
-              e.currentTarget.setPointerCapture(e.pointerId);
-            }}
-            onPointerCancel={() => {
-              pointer.current = null;
-            }}
-            onPointerUp={(e) => {
-              const delta =
-                pointer.current === null ? 0 : e.clientX - pointer.current;
-              pointer.current = null;
-              if (Math.abs(delta) > 60 && !busy)
-                void action(() => vote(delta > 0));
-            }}
-          >
-            <MenuImage menu={card} />
-            <h2>{card.name}</h2>
-            <Chips
-              items={[
-                ...new Set(
-                  [
-                    card.category,
-                    card.carbType,
-                    ...card.tastes.slice(0, 1),
-                  ].filter(Boolean),
-                ),
-              ]}
-            />
-          </div>
-          <p className="muted center">← 별로예요　　 좋아요 →</p>
-          <div className="votes">
-            <button
-              aria-label="별로예요"
-              disabled={busy}
-              className="vote"
-              onClick={() => void action(() => vote(false))}
-            >
-              ×
-            </button>
-            <button
-              aria-label="좋아요"
-              disabled={busy}
-              className="vote yes"
-              onClick={() => void action(() => vote(true))}
-            >
-              ○
-            </button>
-          </div>
-        </>
-      )}
-      {stage === "wait" && (
-        <>
-          <h1>모두의 선택을 모으고 있어요</h1>
-          <p className="muted">
-            {status?.currentRoundDoneCount ?? 0} /{" "}
-            {status?.participantCount ?? 0}명 완료
-          </p>
-          <div className="middle">
-            <span className="loading-dot" />
-            <h2>잠시만 기다려 주세요</h2>
-          </div>
-          <div className="actions">
-            {identity?.isHost && status?.status !== "DONE" && (
-              <Button
-                variant="secondary"
-                disabled={busy}
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      "미완료 참여자를 제외하고 다음 단계로 진행할까요?",
-                    )
-                  )
-                    void action(async () =>
-                      setStatus(await api.next(room, identity.participantId)),
-                    );
-                }}
-              >
-                다음 단계로 넘기기 (방장)
-              </Button>
-            )}
-          </div>
-        </>
-      )}
-      {stage === "compromise" && (
-        <>
-          <h1>모두 좋아한 메뉴가 없어요</h1>
-          <p className="muted">{result?.reason}</p>
-          <MenuImage menu={chosen} height={230} />
-          <h2 className="center">{displayMenu || "절충 메뉴"}</h2>
-          <div className="row">
-            <span>응답 현황</span>
-            <span>
-              {result?.respondedParticipants} / {result?.totalParticipants}명
-            </span>
-          </div>
-          <p className="notice">
-            이 화면의 선택은 현재 기기에만 적용돼요. 그룹 추가 동의 투표 API가
-            아직 없어요.
-          </p>
-          <div className="actions">
-            <Button onClick={() => chooseCompromise()}>
-              좋아요, 이걸로 할게요
-            </Button>
-            <Button variant="secondary" onClick={() => go("no-match")}>
-              다른 걸 원해요
-            </Button>
-          </div>
-        </>
-      )}
-      {stage === "no-match" && (
-        <>
-          <div className="spacer" />
-          <Placeholder label="× 안내" height={150} />
-          <h1 className="center">메뉴를 정하지 못했어요</h1>
-          <p className="muted center">비선호와 알레르기 조건은 유지해요</p>
-          <div className="actions">
-            <Button
-              disabled={busy}
-              onClick={() => void action(() => newSession(mode))}
-            >
-              더 골라보기 (새 방)
-            </Button>
-            {result?.searchKeyword && (
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  setOverrideKeyword("음식점");
-                  go("location");
-                }}
-              >
-                각자 주문 가능한 곳 찾기
-              </Button>
-            )}
-            <Button variant="secondary" onClick={home}>
-              결과 없이 종료
-            </Button>
-          </div>
-        </>
-      )}
-      {stage === "direct" && chosen && (
-        <>
-          {backHome}
-          <h1>오늘은 이 메뉴 어때요?</h1>
-          <p className="muted">이 기기의 추천 기록으로 골랐어요</p>
-          <MenuImage menu={chosen} height={260} />
-          <h2>{chosen.name}</h2>
-          <p className="muted">여러 번 추천받았던 메뉴예요.</p>
-          <div className="actions">
-            <Button
-              onClick={() => {
-                setMode("solo");
-                setOverrideKeyword(chosen.searchKeyword);
-                go("location");
-              }}
-            >
-              이 메뉴로 음식점 찾기
-            </Button>
-            <Button
-              variant="secondary"
-              disabled={busy}
-              onClick={() => void action(() => newSession("solo"))}
-            >
-              오늘은 직접 골라보기
-            </Button>
-          </div>
-        </>
-      )}
-      {stage === "searching" && (
-        <div className="middle">
-          <MapPreview origin={origin} radius={radius} label="지도" />
-          <h1>음식점을 찾고 있어요</h1>
-          <p className="muted">
-            {displayMenu} · {formatRadius(radius)} 이내
-          </p>
-          <div className="row">
-            <span>카카오맵 장소 검색</span>
-            <span>진행 중</span>
-          </div>
-          <div className="row">
-            <span>거리 · 조건 필터링</span>
-            <span>대기</span>
-          </div>
-          <div className="row">
-            <span>후보 분석</span>
-            <span>서버 검색 순위 활용</span>
           </div>
         </div>
-      )}
-      {stage === "result" && selectedRestaurant && (
-        <>
-          {mode === "solo" ? (
-            <>
-              <h1>오늘의 추천</h1>
-              <MenuImage menu={chosen} height={170} />
-              <h2>{displayMenu}</h2>
-              <p className="muted">
-                {chosen?.selectionReason || result?.reason || "이전 추천 기록 기반 메뉴"}
-              </p>
-              <h3>주변 음식점</h3>
-              <div className="row restaurant-card">
-                <strong>
-                  {selectedRestaurant.name} ·{" "}
-                  {selectedRestaurant.distanceMeters ?? "-"}m
-                </strong>
-                <span>메뉴 판매: 미확인</span>
-                <a
-                  href={selectedRestaurant.placeUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  카카오맵에서 보기 ↗
-                </a>
-              </div>
-            </>
-          ) : (
-            <>
-              <h1>오늘의 음식점</h1>
-              <p className="muted">
-                {displayMenu} ·{" "}
-                {result?.matchType === "UNANIMOUS" &&
-                result.respondedParticipants === result.totalParticipants
-                  ? "모두 좋아요"
-                  : "추천"}{" "}
-                · {formatRadius(radius)} 이내
-              </p>
-              <MapPreview
-                origin={restaurantResult?.origin}
-                radius={radius}
-                restaurant={selectedRestaurant}
-                label="음식점 사진 · 지도"
-              />
-              <h2>{selectedRestaurant.name}</h2>
-              <p>직선 거리 {selectedRestaurant.distanceMeters ?? "-"}m</p>
-              <p className="muted">
-                {chosen?.selectionReason || result?.reason || "카카오맵 검색 결과"} ·{" "}
-                {selectedRestaurant.roadAddress || selectedRestaurant.address}
-              </p>
-              <p>메뉴 판매: 미확인</p>
-            </>
-          )}
-          <div className="actions">
-            {mode === "solo" ? (
-              <>
-                <Button
-                  disabled={busy}
-                  onClick={() => {
-                      const allMenus = [
-                        ...(result?.recommendedMenu ? [result.recommendedMenu] : []),
-                        ...(result?.alternatives || []),
-                      ].filter(
-                        (m, idx, arr) => arr.findIndex((x) => x.id === m.id) === idx,
-                      );
-
-                      if (allMenus.length > 1) {
-                        const currentIdx = allMenus.findIndex(
-                          (m) => m.id === chosen?.id,
-                        );
-                        const next = allMenus[(currentIdx + 1) % allMenus.length];
-                        setChosen(next);
-                        setOverrideKeyword(next.searchKeyword);
-                        void action(() =>
-                          search(radius, next.searchKeyword, next),
-                        );
-                      } else {
-                        void action(() => newSession("solo"));
-                      }
-                    }}
-                >
-                  다른 메뉴 추천받기
-                </Button>
-                <Button
-                  variant="secondary"
-                  disabled={busy}
-                  onClick={() => void action(() => newSession("solo"))}
-                >
-                  오늘은 직접 골라보기
-                </Button>
-              </>
-            ) : (
-              <>
-                <a
-                  className="button"
-                  href={selectedRestaurant.placeUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  카카오맵에서 보기
-                </a>
-                {restaurantResult &&
-                  restaurantResult.restaurants.length > 1 && (
-                    <Button
-                      variant="secondary"
-                      onClick={() =>
-                        setRestaurantIndex(
-                          (i) => (i + 1) % restaurantResult.restaurants.length,
-                        )
-                      }
-                    >
-                      다른 음식점 보기
-                    </Button>
-                  )}
-              </>
-            )}
-            <p className="muted small center">
-              영업 · 메뉴 · 알레르기 정보는 방문 전 확인하세요
-            </p>
-            <button className="link center muted" onClick={home}>
-              홈으로 돌아가기
-            </button>
-          </div>
-        </>
-      )}
-      {stage === "empty" && (
-        <>
-          <div className="spacer" />
-          <MapPreview radius={radius} origin={origin} label="× 지도" />
-          <h1 className="center">{formatRadius(radius)} 안에 후보가 없어요</h1>
-          <p className="muted center">범위를 넓힐까요?</p>
-          <div className="actions">
-            <Button
-              disabled={busy || radius >= 2000}
-              onClick={() =>
-                void action(() => search(radius < 1000 ? 1000 : 2000))
-              }
-            >
-              {radius < 1000 ? "1km" : "2km"}로 넓히기
-            </Button>
-            <Button variant="secondary" onClick={() => go("location")}>
-              출발 위치 바꾸기
-            </Button>
-          </div>
-        </>
-      )}
-      {stage === "account" && (
-        <Account
-          page={accountPage}
-          profile={profile}
-          setProfile={setProfile}
-          navigate={setAccountPage}
-          back={() => go(accountReturn)}
-          history={history}
-          clearHistory={clearHistory}
-        />
-      )}
+        <p className="swipe-hint">카드를 좌우로 밀어 취향을 알려주세요</p>
+        {voteError && <p className="error" role="alert">{voteError}</p>}
+      </>}
+      {stage === "wait" && <>
+        <h1 className="room-title">친구들을 기다리고 있어요</h1>
+        <div className="list-heading"><h3>현재 참여자</h3><span>총 {Math.max(0,(status?.participantCount || 0)-(status?.currentRoundDoneCount || 0))}명 진행 중</span></div>
+        <div className="row-list">{status?.participants.map(p => <div className={"row member " + (p.isHost ? "host" : "")} key={p.participantId}>
+          <span>{p.nickname}</span><span className={"member-tag " + (p.currentRoundDone ? "done" : "")}>{p.isHost ? "방장" : p.currentRoundDone ? "완료" : "진행중"}</span></div>)}</div>
+        <div className="actions">{identity?.isHost && mode === "group" && status && <Button disabled={busy || (status.status === "DONE" && !result)} onClick={() => void action(async () => {
+          if (status.status === "DONE") setStatus(await api.approve(room,identity.participantId));
+          else if (window.confirm("진행 중인 선택을 종료할까요?")) setStatus(await api.finish(room,identity.participantId));
+        })}>{status.status === "DONE" ? "음식점 찾기" : "지금 종료하기"}</Button>}</div>
+      </>}
+      {stage === "compromise" && proposal && <>
+        <h1 className="problem-title">모두가 좋아한 메뉴가 없어요</h1>
+        <p className="muted small center">아직 평가하지 않은 절충 메뉴예요</p>
+        <MenuImage menu={proposal} height={195}/><h2 className="center">{proposal.name}</h2>
+        <div className={"row member " + (alreadyAgreed ? "host" : "")}><span>동의 현황</span><span className="member-tag">{agreedCount}/{status?.participantCount}</span></div>
+        <div className="actions">
+          {!alreadyAgreed && <Button disabled={busy} onClick={() => identity && void action(async () => setStatus(await api.agree(room,identity.participantId,proposal.id)))}>이 메뉴로 진행하기</Button>}
+          <Button variant="secondary" disabled={busy} onClick={() => identity && void action(async () => setStatus(await api.otherProposal(room,identity.participantId,proposal.id)))}>다른 메뉴 추천 받기</Button>
+        </div>
+      </>}
+      {stage === "no-match" && <>
+        <h1 className="problem-title">메뉴를 정하지 못했어요</h1>
+        <p className="muted small center">비선호와 알레르기 조건은 유지돼요</p>
+        <div className="actions">
+          {identity?.isHost && <Button disabled={busy} onClick={() => void action(async () => {setStatus(await api.retry(room,identity.participantId));setResult(null);doneResult.current="";setCardRound(0);go("lobby");})}>더 골라보기</Button>}
+          {!identity?.isHost && <p className="center muted small">방장이 다시 시작할 때까지 기다려 주세요.</p>}
+          <Button variant="secondary" onClick={home}>결과 없이 종료</Button>
+        </div>
+      </>}
+      {stage === "searching" && <div className="middle loading-screen" role="status">
+        <img src={loader} width="64" height="64" alt="" />
+        <h1>음식점을 찾고 있어요</h1>
+      </div>}
+      {stage === "result" && selectedRestaurant && <>
+        <h1 className="room-title">오늘의 추천 음식점</h1>
+        <article className="result-card">
+          <MapPreview origin={restaurantResult?.origin} radius={radius} restaurant={selectedRestaurant} label="카카오맵" />
+          <div className="restaurant-title"><h2>{selectedRestaurant.name}</h2><span>직선 {selectedRestaurant.distanceMeters ?? "-"}m</span></div>
+          <p>{displayMenu} · {result?.matchType === "UNANIMOUS" ? result.totalParticipants + "명 모두 좋아요" : "추천"} · {formatRadius(radius)} 이내</p>
+          <p>{status?.proposal ? "모두 동의한 절충 메뉴를 검색했어요." : result?.reason || "카카오맵 검색 결과"}</p>
+          <p>{selectedRestaurant.roadAddress || selectedRestaurant.address} · 메뉴 판매: 미확인</p>
+        </article>
+        <div className="actions">
+          <p className="small center">영업 여부, 메뉴, 알레르기 정보는 방문 전 확인해주세요</p>
+          <a className="button map-link" href={selectedRestaurant.placeUrl} target="_blank" rel="noreferrer">카카오맵에서 보기</a>
+          {restaurantResult && restaurantResult.restaurants.length > 1 && <button className="link center" onClick={() => setRestaurantIndex(i => (i+1)%restaurantResult.restaurants.length)}>다른 음식점 보기</button>}
+          <button className="link center" onClick={home}>홈으로 돌아가기</button>
+        </div>
+      </>}
+      {stage === "empty" && <>
+        <h1 className="problem-title">{formatRadius(radius)} 안에 후보가 없어요</h1>
+        <p className="muted small center">범위를 조금 더 넓혀볼까요?</p>
+        <div className="actions">
+          <Button disabled={busy || radius >= 2000} onClick={() => void action(() => search(radius < 1000 ? 1000 : 2000))}>{radius < 1000 ? "1km" : "2km"}로 넓히기</Button>
+          <Button variant="secondary" onClick={() => go("location")}>출발 위치 바꾸기</Button>
+        </div>
+      </>}
       {showError && (
         <p className="error" role="alert">
           {showError}{" "}

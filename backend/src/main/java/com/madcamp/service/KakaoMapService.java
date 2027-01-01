@@ -128,8 +128,7 @@ public class KakaoMapService {
             origin = resolveLocation(request.location().trim());
         }
         
-        session.setLocation(origin.lat(), origin.lng(), radius);
-        groupSessionRepository.save(session);
+
 
         List<RestaurantItem> restaurants = fetchNearbyRestaurants(menuName, origin, radius, sort);
 

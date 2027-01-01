@@ -17,6 +17,7 @@ public final class SessionDtos {
             String participantId, // 재입장 시 기존 ID 전달, 신규면 null/생략
             String nickname,
             List<String> allergens, // 예: ["달걀", "갑각류"]
+            String actionToken,
             String userKey // 선택: 브라우저 localStorage UUID (추후 취향 누적용)
     ) {
     }
@@ -27,14 +28,19 @@ public final class SessionDtos {
             String nickname,
             List<String> allergens,
             boolean isHost,
-            String userKey
+            String userKey,
+            String actionToken
     ) {
     }
 
     public record HostActionRequest(
-            String participantId
+            String participantId, String actionToken
     ) {
     }
+
+    public record SettingsRequest(String participantId, String actionToken, String location, Double lat, Double lng, Integer radiusMeters) {}
+    public record KickRequest(String participantId, String actionToken, String targetParticipantId) {}
+    public record ProposalRequest(String participantId, String actionToken, Long menuId) {}
 
     public record ParticipantSummary(
             String participantId,
@@ -43,7 +49,9 @@ public final class SessionDtos {
             boolean isHost,
             boolean round1Done,
             boolean round2Done,
-            boolean round3Done
+            boolean round3Done,
+            boolean currentRoundDone,
+            Long agreedProposalId
     ) {
     }
 
@@ -57,7 +65,13 @@ public final class SessionDtos {
             List<ParticipantSummary> participants,
             Long finalMenuId,
             String finalSearchKeyword,
-            String matchType
+            String matchType,
+            String location,
+            Double lat,
+            Double lng,
+            Integer radiusMeters,
+            boolean searchApproved,
+            MenuCardDto proposal
     ) {
     }
 
@@ -93,6 +107,7 @@ public final class SessionDtos {
 
     public record SwipeBatchRequest(
             String participantId,
+            String actionToken,
             int round,
             List<SwipeItem> responses
     ) {

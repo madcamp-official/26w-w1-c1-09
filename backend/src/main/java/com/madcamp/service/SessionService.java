@@ -1,6 +1,9 @@
 package com.madcamp.service;
 
 import com.madcamp.dto.SessionDtos.CardsResponse;
+import com.madcamp.dto.SessionDtos.SettingsRequest;
+import com.madcamp.dto.SessionDtos.KickRequest;
+import com.madcamp.dto.SessionDtos.ProposalRequest;
 import com.madcamp.dto.SessionDtos.HostActionRequest;
 import com.madcamp.dto.SessionDtos.JoinRequest;
 import com.madcamp.dto.SessionDtos.JoinResponse;
@@ -115,7 +118,7 @@ public class SessionService {
 
     @Transactional
     public JoinResponse joinSession(String sessionId, JoinRequest request) {
-        GroupSession session = findSessionOrThrow(sessionId);
+        GroupSession session = lockSession(sessionId);
         if (request == null || request.nickname() == null || request.nickname().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "nickname은 필수입니다.");
         }
@@ -131,10 +134,13 @@ public class SessionService {
 
         SessionParticipant saved;
         if (existing.isPresent()) {
+            if (session.getStatus() != Status.WAITING) throw new ResponseStatusException(HttpStatus.CONFLICT, "게임이 시작되어 정보를 수정할 수 없습니다.");
             saved = existing.get();
+            validateParticipant(sessionId, participantId, request.actionToken());
             saved.updateInfo(nickname, allergensCsv, request.userKey());
             participantRepository.save(saved);
         } else {
+            if (request.participantId() != null && !request.participantId().isBlank()) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "참여자 정보가 만료되었습니다.");
             if (session.getStatus() != Status.WAITING) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 시작된 세션에는 새로 입장할 수 없습니다.");
             }
@@ -152,7 +158,7 @@ public class SessionService {
                 saved.getNickname(),
                 splitCsv(saved.getAllergens()),
                 isHost,
-                saved.getUserKey()
+                saved.getUserKey(), saved.getActionToken()
         );
     }
 
@@ -164,7 +170,7 @@ public class SessionService {
 
     @Transactional
     public SessionStatusResponse startSession(String sessionId, HostActionRequest request) {
-        GroupSession session = findSessionOrThrow(sessionId);
+        GroupSession session = lockSession(sessionId);
         if (session.getStatus() != Status.WAITING) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 시작되었거나 종료된 세션입니다.");
         }
@@ -175,7 +181,7 @@ public class SessionService {
         }
         validateHost(session, request);
 
-        generateAndSaveRoundCards(sessionId, 1);
+        if (generateAndSaveRoundCards(sessionId, 1) == 0) throw new ResponseStatusException(HttpStatus.CONFLICT, "알레르기 조건에 맞는 메뉴가 없습니다.");
         session.startRound(1);
         groupSessionRepository.save(session);
 
@@ -184,7 +190,7 @@ public class SessionService {
 
     @Transactional
     public SessionStatusResponse forceNextRound(String sessionId, HostActionRequest request) {
-        GroupSession session = findSessionOrThrow(sessionId);
+        GroupSession session = lockSession(sessionId);
         if (session.getStatus() == Status.WAITING || session.getStatus() == Status.DONE) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "진행 중인 라운드에서만 다음 단계로 넘길 수 있습니다.");
         }
@@ -233,7 +239,7 @@ public class SessionService {
 
     @Transactional
     public SwipeBatchResponse submitSwipes(String sessionId, SwipeBatchRequest request) {
-        GroupSession session = findSessionOrThrow(sessionId);
+        GroupSession session = lockSession(sessionId);
         if (session.getStatus() == Status.WAITING || session.getStatus() == Status.DONE) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "현재 스와이프를 제출할 수 있는 상태가 아닙니다.");
         }
@@ -245,8 +251,7 @@ public class SessionService {
         }
 
         String participantId = request.participantId().trim();
-        participantRepository.findBySessionIdAndParticipantId(sessionId, participantId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "세션에 입장하지 않은 참여자입니다."));
+        validateParticipant(sessionId, participantId, request.actionToken());
 
         int round = (request.round() <= 0) ? session.getCurrentRound() : request.round();
         if (round != session.getCurrentRound()) {
@@ -301,25 +306,21 @@ public class SessionService {
         );
     }
 
-    @Transactional
+    @Transactional(readOnly = true)
     public ResultResponse getResult(String sessionId) {
         GroupSession session = findSessionOrThrow(sessionId);
-        if (session.getStatus() == Status.WAITING) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "아직 시작되지 않은 세션입니다.");
+        if (session.getStatus() != Status.DONE) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "아직 종료되지 않은 세션입니다.");
         }
 
         EvaluationOutcome outcome = evaluateSession(sessionId);
-        if (session.getStatus() != Status.DONE && outcome.recommendedMenu != null) {
-            session.complete(
-                    outcome.recommendedMenu.getId(),
-                    outcome.searchKeyword,
-                    outcome.matchType,
-                    outcome.recommendedVenueType,
-                    outcome.reason
-            );
-            groupSessionRepository.save(session);
+        if (Boolean.TRUE.equals(session.getSearchApproved()) && session.getProposalMenuId() != null) {
+            Menu selected = menuRepository.findById(session.getProposalMenuId()).orElseThrow();
+            return new ResultResponse(sessionId, "COMPROMISE", "모든 참여자가 절충 메뉴에 동의했습니다.",
+                    selected.getSearchKeyword(), firstVenueType(selected), List.of(selected.getName()),
+                    outcome.totalParticipants, outcome.respondedParticipants, new ArrayList<>(collectGroupAllergens(sessionId)),
+                    toDto(selected, "전원 동의"), List.of());
         }
-
         MenuCardDto recommendedDto = (outcome.recommendedMenu == null)
                 ? null
                 : toDto(outcome.recommendedMenu, outcome.reason);
@@ -392,7 +393,113 @@ public class SessionService {
                 outcome.recommendedVenueType,
                 outcome.reason
         );
+        session.propose("UNANIMOUS".equals(outcome.matchType) ? null : nextProposal(session));
         groupSessionRepository.save(session);
+    }
+
+    private Long nextProposal(GroupSession session) {
+        String id = session.getSessionId();
+        Set<Long> rated = swipeResponseRepository.findBySessionId(id).stream()
+                .map(SwipeResponse::getMenuId).collect(Collectors.toSet());
+        Set<String> rejected = new HashSet<>(Arrays.asList(
+                (session.getRejectedProposalIds() == null ? "" : session.getRejectedProposalIds()).split(",")));
+        Set<String> allergens = collectGroupAllergens(id);
+        return menuRepository.findAll().stream()
+                .filter(m -> !rated.contains(m.getId()) && !rejected.contains(m.getId().toString()))
+                .filter(m -> isSafe(m, allergens)).map(Menu::getId).findFirst().orElse(null);
+    }
+
+    @Transactional
+    public SessionStatusResponse settings(String id, SettingsRequest request) {
+        GroupSession session = lockSession(id);
+        validateHost(session, new HostActionRequest(request.participantId(), request.actionToken()));
+        if (session.getStatus() != Status.WAITING && session.getStatus() != Status.DONE)
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "진행 중 위치를 수정할 수 없습니다.");
+        if (request.location() == null || request.location().isBlank() || request.location().length() > 255
+                || request.radiusMeters() == null || !List.of(500, 1000, 2000).contains(request.radiusMeters()))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "위치와 거리를 확인해 주세요.");
+        if ((request.lat() == null) != (request.lng() == null) ||
+                (request.lat() != null && (!Double.isFinite(request.lat()) || Math.abs(request.lat()) > 90
+                        || !Double.isFinite(request.lng()) || Math.abs(request.lng()) > 180)))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "잘못된 좌표입니다.");
+        session.configure(request.location().trim(), request.lat(), request.lng(), request.radiusMeters());
+        return buildStatusResponse(session);
+    }
+
+    @Transactional
+    public SessionStatusResponse kick(String id, KickRequest request) {
+        GroupSession session = lockSession(id);
+        validateHost(session, new HostActionRequest(request.participantId(), request.actionToken()));
+        if (session.getStatus() != Status.WAITING || session.getHostParticipantId().equals(request.targetParticipantId()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "대기 중인 다른 참여자만 내보낼 수 있습니다.");
+        participantRepository.delete(participantRepository.findBySessionIdAndParticipantId(id, request.targetParticipantId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "참여자를 찾을 수 없습니다.")));
+        participantRepository.flush();
+        return buildStatusResponse(session);
+    }
+
+    @Transactional
+    public SessionStatusResponse finish(String id, HostActionRequest request) {
+        GroupSession session = lockSession(id);
+        validateHost(session, request);
+        if (session.getStatus() == Status.WAITING)
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "아직 시작하지 않았습니다.");
+        if (session.getStatus() != Status.DONE) finalizeSession(session);
+        return buildStatusResponse(session);
+    }
+
+    @Transactional
+    public SessionStatusResponse approve(String id, HostActionRequest request) {
+        GroupSession session = lockSession(id);
+        validateHost(session, request);
+        if (session.getStatus() != Status.DONE || !"UNANIMOUS".equals(session.getMatchType()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "메뉴에 합의해야 합니다.");
+        session.approveSearch();
+        return buildStatusResponse(session);
+    }
+
+    @Transactional
+    public SessionStatusResponse agreement(String id, ProposalRequest request) {
+        GroupSession session = lockSession(id);
+        if (session.getStatus() != Status.DONE || session.getProposalMenuId() == null ||
+                !session.getProposalMenuId().equals(request.menuId()) || Boolean.TRUE.equals(session.getSearchApproved()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "제안이 변경되었습니다.");
+        SessionParticipant participant = validateParticipant(id, request.participantId(), request.actionToken());
+        participant.agree(request.menuId());
+        if (participantRepository.findBySessionId(id).stream()
+                .allMatch(p -> request.menuId().equals(p.getAgreedProposalId()))) session.approveSearch();
+        return buildStatusResponse(session);
+    }
+
+    @Transactional
+    public SessionStatusResponse otherProposal(String id, ProposalRequest request) {
+        GroupSession session = lockSession(id);
+        validateParticipant(id, request.participantId(), request.actionToken());
+        if (session.getStatus() != Status.DONE || session.getProposalMenuId() == null ||
+                !session.getProposalMenuId().equals(request.menuId()) || Boolean.TRUE.equals(session.getSearchApproved()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "제안이 변경되었습니다.");
+        session.rejectProposal();
+        session.propose(nextProposal(session));
+        return buildStatusResponse(session);
+    }
+
+    @Transactional
+    public SessionStatusResponse retry(String id, HostActionRequest request) {
+        GroupSession session = lockSession(id);
+        validateHost(session, request);
+        if (session.getStatus() != Status.DONE || Boolean.TRUE.equals(session.getSearchApproved()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "다시 선택할 수 없는 상태입니다.");
+        int next = session.getCurrentRound() + 1;
+        if (generateAndSaveRoundCards(id, next) == 0)
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "더 선택할 수 있는 메뉴가 없습니다.");
+        session.propose(null);
+        session.startRound(next);
+        return buildStatusResponse(session);
+    }
+
+    private GroupSession lockSession(String id) {
+        return groupSessionRepository.lockById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "존재하지 않는 세션입니다."));
     }
 
     private int generateAndSaveRoundCards(String sessionId, int round) {
@@ -406,7 +513,11 @@ public class SessionService {
                 .map(SessionRoundCard::getMenuId)
                 .collect(Collectors.toSet());
 
+        GroupSession session = findSessionOrThrow(sessionId);
+        Set<String> rejected = new HashSet<>(Arrays.asList(
+                (session.getRejectedProposalIds() == null ? "" : session.getRejectedProposalIds()).split(",")));
         List<Menu> candidates = menuRepository.findAll().stream()
+                .filter(m -> !rejected.contains(m.getId().toString()))
                 .filter(m -> isSafe(m, restrictedAllergens))
                 .filter(m -> !alreadyShownIds.contains(m.getId()))
                 .collect(Collectors.toCollection(ArrayList::new));
@@ -636,7 +747,7 @@ public class SessionService {
                 .map(ms -> new SelectedCard(ms.menu, buildAlternativeReason(ms, respondedCount)))
                 .toList();
 
-        boolean isUnanimous = respondedCount > 0 && top.likeCount == respondedCount && top.dislikeCount == 0;
+        boolean isUnanimous = respondedCount > 0 && top.likeCount == participants.size() && top.dislikeCount == 0;
         boolean canFinishEarly = isUnanimous
                 || (respondedCount > 0 && top.dislikeCount == 0 && top.likeCount * 2 > respondedCount);
 
@@ -818,7 +929,7 @@ public class SessionService {
         List<SwipeResponse> allResponses = swipeResponseRepository.findBySessionId(sessionId);
 
         Map<Integer, Integer> roundCardCounts = new HashMap<>();
-        for (int r = 1; r <= MAX_ROUNDS; r++) {
+        for (int r = 1; r <= Math.max(MAX_ROUNDS, session.getCurrentRound()); r++) {
             roundCardCounts.put(r, roundCardRepository.findBySessionIdAndRoundOrderByCardOrderAsc(sessionId, r).size());
         }
 
@@ -841,7 +952,7 @@ public class SessionService {
                 case 1 -> r1Done;
                 case 2 -> r2Done;
                 case 3 -> r3Done;
-                default -> false;
+                default -> isRoundDone(perRound, roundCardCounts, session.getCurrentRound());
             };
             if (currentDone) {
                 currentRoundDoneCount++;
@@ -854,7 +965,9 @@ public class SessionService {
                     p.getParticipantId().equals(session.getHostParticipantId()),
                     r1Done,
                     r2Done,
-                    r3Done
+                    r3Done,
+                    currentDone,
+                    p.getAgreedProposalId()
             ));
         }
 
@@ -868,7 +981,11 @@ public class SessionService {
                 summaries,
                 session.getFinalMenuId(),
                 session.getFinalSearchKeyword(),
-                session.getMatchType()
+                session.getMatchType(),
+                session.getLocationQuery(), session.getLat(), session.getLng(), session.getRadiusMeters(),
+                Boolean.TRUE.equals(session.getSearchApproved()),
+                session.getProposalMenuId() == null ? null : menuRepository.findById(session.getProposalMenuId())
+                        .map(menu -> toDto(menu, "아직 평가하지 않은 절충 메뉴")).orElse(null)
         );
     }
 
@@ -898,11 +1015,19 @@ public class SessionService {
     }
 
     private void validateHost(GroupSession session, HostActionRequest request) {
-        if (request != null && request.participantId() != null && !request.participantId().isBlank()) {
-            if (!request.participantId().trim().equals(session.getHostParticipantId())) {
-                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "방장만 실행할 수 있습니다.");
-            }
+        if (request == null || request.participantId() == null ||
+                !request.participantId().equals(session.getHostParticipantId())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "방장만 실행할 수 있습니다.");
         }
+        validateParticipant(session.getSessionId(), request.participantId(), request.actionToken());
+    }
+
+    private SessionParticipant validateParticipant(String id, String participantId, String token) {
+        SessionParticipant p = participantRepository.findBySessionIdAndParticipantId(id, participantId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN, "참여자가 아닙니다."));
+        if (token == null || p.getActionToken() == null || !p.getActionToken().equals(token))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "참여 권한이 만료되었습니다. 새 방으로 참여해 주세요.");
+        return p;
     }
 
     private GroupSession findSessionOrThrow(String sessionId) {

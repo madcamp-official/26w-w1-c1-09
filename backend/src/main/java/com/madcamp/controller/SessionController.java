@@ -1,6 +1,9 @@
 package com.madcamp.controller;
 
 import com.madcamp.dto.SessionDtos.CardsResponse;
+import com.madcamp.dto.SessionDtos.SettingsRequest;
+import com.madcamp.dto.SessionDtos.KickRequest;
+import com.madcamp.dto.SessionDtos.ProposalRequest;
 import com.madcamp.dto.SessionDtos.HostActionRequest;
 import com.madcamp.dto.SessionDtos.JoinRequest;
 import com.madcamp.dto.SessionDtos.JoinResponse;
@@ -55,6 +58,41 @@ public class SessionController {
             @RequestBody(required = false) HostActionRequest request
     ) {
         return sessionService.forceNextRound(sessionId, request);
+    }
+
+    @PostMapping("/{sessionId}/settings")
+    public SessionStatusResponse settings(@PathVariable String sessionId, @RequestBody SettingsRequest request) {
+        return sessionService.settings(sessionId, request);
+    }
+
+    @PostMapping("/{sessionId}/kick")
+    public SessionStatusResponse kick(@PathVariable String sessionId, @RequestBody KickRequest request) {
+        return sessionService.kick(sessionId, request);
+    }
+
+    @PostMapping("/{sessionId}/finish")
+    public SessionStatusResponse finish(@PathVariable String sessionId, @RequestBody HostActionRequest request) {
+        return sessionService.finish(sessionId, request);
+    }
+
+    @PostMapping("/{sessionId}/approve")
+    public SessionStatusResponse approve(@PathVariable String sessionId, @RequestBody HostActionRequest request) {
+        return sessionService.approve(sessionId, request);
+    }
+
+    @PostMapping("/{sessionId}/agree")
+    public SessionStatusResponse agreement(@PathVariable String sessionId, @RequestBody ProposalRequest request) {
+        return sessionService.agreement(sessionId, request);
+    }
+
+    @PostMapping("/{sessionId}/other-proposal")
+    public SessionStatusResponse otherProposal(@PathVariable String sessionId, @RequestBody ProposalRequest request) {
+        return sessionService.otherProposal(sessionId, request);
+    }
+
+    @PostMapping("/{sessionId}/retry")
+    public SessionStatusResponse retry(@PathVariable String sessionId, @RequestBody HostActionRequest request) {
+        return sessionService.retry(sessionId, request);
     }
 
     @GetMapping("/{sessionId}/cards")

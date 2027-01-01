@@ -1,4 +1,4 @@
-import type { Identity, MenuCard, Swipe } from "./api";
+import type { Identity, Swipe } from "./api";
 export const read = <T>(key: string, fallback: T): T => {
   try {
     return (
@@ -15,28 +15,11 @@ export function write(key: string, value: unknown) {
     /* storage blocked */
   }
 }
-export const getUserKey = () => {
-  const old = read<string>("userKey", "");
-  if (old) return old;
-  const key = crypto.randomUUID();
-  write("userKey", key);
-  return key;
-};
-export interface Profile {
-  nickname: string;
-  email: string;
-  allergens: string[];
-  remember: boolean;
-}
 export interface SavedRoom {
   identity: Identity;
   mode: "group" | "solo";
   location: string;
   radius: number;
-}
-export interface HistoryItem {
-  menu: MenuCard;
-  date: string;
 }
 export const getRoom = (id: string) =>
   read<SavedRoom | null>("room:" + id, null);

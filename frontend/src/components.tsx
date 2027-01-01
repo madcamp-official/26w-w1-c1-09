@@ -9,6 +9,10 @@ import blackCap from "./assets/37-27-imgCap.svg";
 import blackWifi from "./assets/37-27-imgWifi.svg";
 import blackCell from "./assets/37-27-imgCellularConnection.svg";
 import closeIcon from "./assets/37-27-imgGroup1.svg";
+import tteokbokki from "./assets/tteokbokki.png";
+import pasta from "./assets/cream-pasta.png";
+import omelette from "./assets/omelette.png";
+import pork from "./assets/pork-belly.png";
 import type { MenuCard } from "./api";
 
 export { logo, closeIcon };
@@ -16,7 +20,11 @@ export function Shell({
   brand,
   modern,
   children,
+  stage,
+  lightStatus,
 }: {
+  stage?: string;
+  lightStatus?: boolean;
   brand?: boolean;
   modern?: boolean;
   children: ReactNode;
@@ -28,27 +36,27 @@ export function Shell({
   }, [brand]);
   return (
     <main
-      className={`phone ${brand ? "brand" : ""} ${modern ? "modern-phone" : ""}`}
+      className={`phone ${brand ? "brand" : ""} ${modern ? "modern-phone" : ""} stage-${stage || ""} ${lightStatus ? "light-status" : ""}`}
     >
       <div className={`status ${modern ? "modern" : ""}`} aria-hidden="true">
         <span>9:41</span>
         {modern ? (
           <div className="status-icons">
             <img
-              src={brand ? whiteCell : blackCell}
+              src={brand || lightStatus ? whiteCell : blackCell}
               width="19.2"
               height="12"
               alt=""
             />
             <img
-              src={brand ? whiteWifi : blackWifi}
+              src={brand || lightStatus ? whiteWifi : blackWifi}
               width="17.142"
               height="12"
               alt=""
             />
             <span className="battery">
               <i />
-              <img src={brand ? whiteCap : blackCap} alt="" />
+              <img src={brand || lightStatus ? whiteCap : blackCap} alt="" />
             </span>
           </div>
         ) : (
@@ -113,6 +121,9 @@ export function Placeholder({
     </div>
   );
 }
+const localMenuAssets: Record<string, string> = {
+  "떡볶이": tteokbokki, "크림파스타": pasta, "오므라이스": omelette, "삼겹살구이": pork,
+};
 export function MenuImage({
   menu,
   height,
@@ -121,7 +132,7 @@ export function MenuImage({
   height?: number;
 }) {
   return (
-    <Placeholder label="× 메뉴 사진" height={height} image={menu?.imageUrl} />
+    <Placeholder label={menu?.name || "메뉴 사진 준비 중"} height={height} image={localMenuAssets[menu?.name.replace(/\s/g, "") || ""] || menu?.imageUrl} />
   );
 }
 export function Chips({

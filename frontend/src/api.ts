@@ -20,6 +20,8 @@ export interface Participant {
   round1Done: boolean;
   round2Done: boolean;
   round3Done: boolean;
+  currentRoundDone: boolean;
+  agreedProposalId: number | null;
 }
 export interface SessionStatus {
   sessionId: string;
@@ -32,6 +34,12 @@ export interface SessionStatus {
   finalMenuId: number | null;
   finalSearchKeyword: string | null;
   matchType: string | null;
+  location: string | null;
+  lat: number | null;
+  lng: number | null;
+  radiusMeters: number | null;
+  searchApproved: boolean;
+  proposal: MenuCard | null;
 }
 export interface Identity {
   sessionId: string;
@@ -40,6 +48,7 @@ export interface Identity {
   allergens: string[];
   isHost: boolean;
   userKey?: string;
+  actionToken?: string;
 }
 export interface Swipe {
   menuId: number;
@@ -99,6 +108,14 @@ export class ApiError extends Error {
   }
 }
 async function request<T>(path: string, body?: unknown): Promise<T> {
+  // Room-scoped capability is never included in shared participant/status payloads.
+  if (body && typeof body === "object" && "participantId" in body) {
+    const code = path.match(/^\/sessions\/([^/?]+)/)?.[1];
+    try {
+      const saved = JSON.parse(localStorage.getItem("picknic:room:" + code) || "null")?.identity;
+      if (saved && saved.participantId === body.participantId) body = { ...body, actionToken: saved.actionToken };
+    } catch { /* server rejects missing/invalid tokens */ }
+  }
   const response = await fetch(base + "/api" + path, {
     method: body === undefined ? "GET" : "POST",
     headers:
@@ -141,6 +158,20 @@ export const api = {
     request<SessionStatus>(path(id) + "/start", { participantId }),
   next: (id: string, participantId: string) =>
     request<SessionStatus>(path(id) + "/next", { participantId }),
+  settings: (id: string, participantId: string, location: string, radiusMeters: number, origin: Origin | null) =>
+    request<SessionStatus>(path(id) + "/settings", { participantId, location, radiusMeters, lat: origin?.lat, lng: origin?.lng }),
+  kick: (id: string, participantId: string, targetParticipantId: string) =>
+    request<SessionStatus>(path(id) + "/kick", { participantId, targetParticipantId }),
+  finish: (id: string, participantId: string) =>
+    request<SessionStatus>(path(id) + "/finish", { participantId }),
+  approve: (id: string, participantId: string) =>
+    request<SessionStatus>(path(id) + "/approve", { participantId }),
+  agree: (id: string, participantId: string, menuId: number) =>
+    request<SessionStatus>(path(id) + "/agree", { participantId, menuId }),
+  otherProposal: (id: string, participantId: string, menuId: number) =>
+    request<SessionStatus>(path(id) + "/other-proposal", { participantId, menuId }),
+  retry: (id: string, participantId: string) =>
+    request<SessionStatus>(path(id) + "/retry", { participantId }),
   cards: (id: string, round: number) =>
     request<{ round: number; appliedAllergens: string[]; cards: MenuCard[] }>(
       path(id) + "/cards?round=" + round,
@@ -163,9 +194,11 @@ export const api = {
     location: string,
     radiusMeters: number,
     menuName?: string,
+    origin?: Origin | null,
   ) =>
     request<RestaurantResponse>(path(id) + "/restaurants", {
       location,
+      lat: origin?.lat, lng: origin?.lng,
       radiusMeters,
       sort: "accuracy",
       menuName: menuName || null,

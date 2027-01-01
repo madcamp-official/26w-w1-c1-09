@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Origin, Restaurant } from "./api";
 
 type Coordinate = object;
@@ -22,6 +22,7 @@ interface Maps {
   }) => object;
   services: {
     Geocoder: new () => {
+      addressSearch: (query: string, callback: (result: { address_name: string; x: string; y: string }[], status: string) => void) => void;
       coord2Address: (
         lng: number,
         lat: number,
@@ -132,20 +133,18 @@ export async function resolvePlace(query: string): Promise<Origin> {
   return new Promise((resolve, reject) =>
     new maps.services.Places().keywordSearch(query, (result, status) => {
       const place = result[0];
-      if (status !== maps.services.Status.OK || !place)
-        reject(
-          new Error(
-            "위치를 찾지 못했어요. 정확한 주소나 장소명을 입력해 주세요.",
-          ),
-        );
-      else
-        resolve({
-          inputQuery: query,
-          placeName: place.place_name,
-          addressName: place.address_name,
-          lat: Number(place.y),
-          lng: Number(place.x),
+      if (status === maps.services.Status.OK && place) {
+        resolve({ inputQuery: query, placeName: place.place_name, addressName: place.address_name, lat: Number(place.y), lng: Number(place.x) });
+      } else {
+        new maps.services.Geocoder().addressSearch(query, (addresses, addressStatus) => {
+          const address = addresses[0];
+          if (addressStatus !== maps.services.Status.OK || !address) {
+            reject(new Error("위치를 찾지 못했어요. 정확한 주소나 장소명을 입력해 주세요."));
+          } else {
+            resolve({ inputQuery: query, placeName: address.address_name, addressName: address.address_name, lat: Number(address.y), lng: Number(address.x) });
+          }
         });
+      }
     }),
   );
 }
@@ -161,6 +160,7 @@ export default function MapPreview({
   label?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     let active = true;
     const element = ref.current;
@@ -168,6 +168,7 @@ export default function MapPreview({
     loadMaps()
       .then((maps) => {
         if (!active) return;
+        setFailed(false);
         const center = new maps.LatLng(origin.lat, origin.lng);
         const map = new maps.Map(element, {
           center,
@@ -189,7 +190,7 @@ export default function MapPreview({
             position: new maps.LatLng(restaurant.lat, restaurant.lng),
           });
       })
-      .catch(() => {});
+      .catch(() => { if (active) setFailed(true); });
     return () => {
       active = false;
       element.replaceChildren();
@@ -197,7 +198,7 @@ export default function MapPreview({
   }, [origin, radius, restaurant]);
   return (
     <div className="placeholder map">
-      <span>{label}</span>
+      <span>{!key ? "카카오맵 · 키 설정 필요" : failed ? "지도를 불러오지 못했어요" : label}</span>
       <div className="map-canvas" ref={ref} />
     </div>
   );
