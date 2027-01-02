@@ -34,6 +34,8 @@ public final class SessionDtos {
     ) {
     }
 
+    public record DecisionRequest(String participantId, String actionToken, int round, String choice) {}
+
     public record HostActionRequest(
             String participantId, String actionToken
     ) {
@@ -148,9 +150,19 @@ public final class SessionDtos {
     ) {
     }
 
+    public record RoundDecision(
+            int round,
+            int maxRounds,
+            int nextCardCount,
+            boolean canContinue,
+            boolean canSplit,
+            boolean fullSingleAvailable
+    ) {
+    }
+
     public record ResultResponse(
             String sessionId,
-            String matchType, // UNANIMOUS | VENUE_COMPROMISE | GROUP_SPLIT | COMPROMISE | NO_MATCH
+            String matchType, // UNANIMOUS | VENUE_COMPROMISE | GROUP_SPLIT | ROUND_DECISION | COMPROMISE | NO_MATCH
             String reason,
             String searchKeyword,
             String recommendedVenueType,
@@ -159,7 +171,15 @@ public final class SessionDtos {
             int respondedParticipants,
             List<String> appliedAllergens,
             MenuCardDto recommendedMenu,
-            List<MenuCardDto> alternatives
+            List<MenuCardDto> alternatives,
+            RoundDecision roundDecision
     ) {
+        public ResultResponse(String sessionId, String matchType, String reason, String searchKeyword,
+                              String recommendedVenueType, List<String> matchedMenuNames, int totalParticipants,
+                              int respondedParticipants, List<String> appliedAllergens,
+                              MenuCardDto recommendedMenu, List<MenuCardDto> alternatives) {
+            this(sessionId, matchType, reason, searchKeyword, recommendedVenueType, matchedMenuNames,
+                    totalParticipants, respondedParticipants, appliedAllergens, recommendedMenu, alternatives, null);
+        }
     }
 }

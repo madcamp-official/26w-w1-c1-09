@@ -6,6 +6,7 @@ import type {
   Origin,
   RestaurantResponse,
   Result,
+  RoundChoice,
   SessionStatus,
 } from "./api";
 import {
@@ -53,6 +54,7 @@ type Stage =
   | "lobby"
   | "swipe"
   | "wait"
+  | "round-decision"
   | "compromise"
   | "no-match"
   | "searching"
@@ -545,7 +547,7 @@ function App() {
 
   // Poll only active gameplay/lobby routes. Never call result before DONE: server may finalize early.
   useEffect(() => {
-    if (!room || !["join", "lobby", "swipe", "wait", "compromise", "no-match"].includes(stage))
+    if (!room || !["join", "lobby", "swipe", "wait", "round-decision", "compromise", "no-match"].includes(stage))
       return;
     let active = true,
       timer: number;
@@ -576,23 +578,27 @@ function App() {
   // Polling is the source of truth for shared stages, settings and proposal votes.
   useEffect(() => {
     if (!identity || !status || status.sessionId !== identity.sessionId ||
-        !["lobby", "swipe", "wait", "compromise", "no-match"].includes(stage)) return;
+        !["lobby", "swipe", "wait", "round-decision", "compromise", "no-match"].includes(stage)) return;
     const participant = status.participants.find(p => p.participantId === identity.participantId);
     if (!participant) return;
     let active = true;
     if (status.status === "DONE") {
-      const key = room + ":" + status.currentRound;
+      const key = room + ":" + status.currentRound + ":" + (status.matchType || "");
       if (doneResult.current !== key || (stage === "lobby" || stage === "swipe")) {
         void api.result(room).then(data => {
           if (!active) return;
           doneResult.current = key;
           setResult(data);
           setChosen(data.recommendedMenu);
-          go("wait");
+          go(data.matchType === "ROUND_DECISION" ? "round-decision" : "wait");
         }).catch(e => { if (active) setError(errorText(e)); });
         return () => { active = false; };
       }
       if (!result) return;
+      if (result.matchType === "ROUND_DECISION") {
+        if (stage !== "round-decision") go("round-decision");
+        return;
+      }
       if (mode === "solo") {
         if (!result.recommendedMenu || result.matchType === "NO_MATCH" ||
             !Array.from({ length: status.currentRound }, (_, i) => getSwipes(identity, i + 1)).flat().some(v => v.liked)) {
@@ -651,7 +657,7 @@ function App() {
     }).catch(e => { if (active) setError(errorText(e)); });
     return () => { active = false; };
   }, [identity, status?.sessionId, status?.status, status?.currentRound, status?.currentRoundDoneCount,
-      status?.searchApproved, status?.proposal?.id, stage, cardRound, loadVersion, result, busy]);
+      status?.searchApproved, status?.matchType, status?.proposal?.id, stage, cardRound, loadVersion, result, busy]);
 
   async function vote(liked: boolean, delayMs = 0, superLiked = false) {
     if (!identity || !cards[cardIndex] || !cardRound) return;
@@ -703,7 +709,7 @@ function App() {
       setRestaurantResult(response);
       setOrigin(response.origin);
       setRestaurantIndex(0);
-      setSplitView(!!response.splitPlan && (groupSearch || response.splitPlan.unassignedParticipants.length === 0));
+      setSplitView(!!response.splitPlan && (groupSearch || result?.matchType === "GROUP_SPLIT"));
       if (identity)
         saveRoom({ identity, mode, location: query, radius: distance });
       // Kakao distances are straight-line distances; don't label them as walking distance.
@@ -714,6 +720,22 @@ function App() {
       go("location");
       throw e;
     }
+  }
+
+  async function decideRound(choice: RoundChoice) {
+    if (!identity || !result?.roundDecision) return;
+    const next = await api.decideRound(room, identity.participantId, result.roundDecision.round, choice);
+    doneResult.current = "";
+    searchStarted.current = "";
+    setResult(null);
+    setRestaurantResult(null);
+    setGroupSearchMode(false);
+    setSplitView(false);
+    setStatus(next);
+    if (choice === "CONTINUE") {
+      setCardRound(0);
+      go("lobby");
+    } else go("wait");
   }
 
   async function searchSplitOptions() {
@@ -789,6 +811,7 @@ function App() {
     }
     return false;
   })();
+  const decision = result?.roundDecision;
   const proposal = status?.proposal;
   const agreedCount = status?.participants.filter(p => p.agreedProposalId === proposal?.id).length || 0;
   const alreadyAgreed = !!proposal && status?.participants.some(p => p.participantId === identity?.participantId && p.agreedProposalId === proposal.id);
@@ -803,7 +826,7 @@ function App() {
     && !isGroupVenueMatch(result?.matchType) && !!result;
   const showError =
     error ||
-    (["join", "lobby", "swipe", "wait", "compromise", "no-match"].includes(stage)
+    (["join", "lobby", "swipe", "wait", "round-decision", "compromise", "no-match"].includes(stage)
       ? pollError
       : "");
   const isBrand = stage === "home" || stage === "group-choice";
@@ -1022,10 +1045,36 @@ function App() {
         <div className="list-heading"><h3>현재 참여자</h3><span>총 {Math.max(0,(status?.participantCount || 0)-(status?.currentRoundDoneCount || 0))}명 진행 중</span></div>
         <div className="row-list">{status?.participants.map(p => <div className={"row member " + (p.isHost ? "host" : "")} key={p.participantId}>
           <span>{p.nickname}</span><span className={"member-tag " + (p.currentRoundDone ? "done" : "")}>{p.isHost ? "방장" : p.currentRoundDone ? "완료" : "진행중"}</span></div>)}</div>
-        <div className="actions">{identity?.isHost && mode === "group" && status && <Button disabled={busy || (status.status === "DONE" && !result)} onClick={() => void action(async () => {
+        <div className="actions">{identity?.isHost && mode === "group" && status && status.matchType !== "ROUND_DECISION" && <Button disabled={busy || (status.status === "DONE" && !result)} onClick={() => void action(async () => {
           if (status.status === "DONE") setStatus(await api.approve(room,identity.participantId));
           else if (window.confirm("진행 중인 선택을 종료할까요?")) setStatus(await api.finish(room,identity.participantId));
         })}>{status.status === "DONE" ? "음식점 찾기" : "지금 종료하기"}</Button>}</div>
+      </>}
+      {stage === "round-decision" && decision && <>
+        <h1 className="room-title">어떻게 진행할까요?</h1>
+        <p className="muted small center">{decision.round}라운드 평가 완료 · 최대 {decision.maxRounds}라운드</p>
+        <article className="decision-summary">
+          <strong>{decision.fullSingleAvailable ? "한 곳에서 전원 메뉴 확인"
+            : decision.canSplit ? "그룹으로 나누면 전원 메뉴 확인" : "아직 전원 만족 식당을 확인하지 못했어요"}</strong>
+          <p>{result?.reason}</p>
+        </article>
+        {identity?.isHost ? <div className="actions decision-actions">
+          {decision.canSplit && <Button disabled={busy} onClick={() => void action(() => decideRound("SPLIT"))}>
+            그룹으로 나눠 먹기
+          </Button>}
+          {decision.fullSingleAvailable && <Button disabled={busy} onClick={() => void action(() => decideRound("TOGETHER"))}>
+            함께 먹을 식당 보기
+          </Button>}
+          {decision.canContinue && <Button variant={decision.canSplit || decision.fullSingleAvailable ? "secondary" : undefined}
+            disabled={busy} onClick={() => void action(() => decideRound("CONTINUE"))}>
+            카드 {decision.nextCardCount}장 더 평가하기
+          </Button>}
+          {!decision.canContinue && <p className="muted small center">추가 카드 평가를 더 진행할 수 없어요.</p>}
+          {!decision.fullSingleAvailable && <Button variant="secondary" disabled={busy}
+            onClick={() => void action(() => decideRound("TOGETHER"))}>현재 응답으로 함께 먹을 메뉴 찾기</Button>}
+        </div> : <div className="actions">
+          <p className="muted center">방장이 다음 라운드 또는 추천 결과를 선택할 때까지 기다려 주세요.</p>
+        </div>}
       </>}
       {stage === "compromise" && proposal && <>
         <h1 className="problem-title">모두가 좋아한 메뉴가 없어요</h1>
@@ -1042,7 +1091,7 @@ function App() {
         <h1 className="problem-title">메뉴를 정하지 못했어요</h1>
         <p className="muted small center">비선호와 알레르기 조건은 유지돼요</p>
         <div className="actions">
-          {identity?.isHost && <Button disabled={busy} onClick={() => void action(async () => {setStatus(await api.retry(room,identity.participantId));setResult(null);doneResult.current="";setCardRound(0);go("lobby");})}>더 골라보기</Button>}
+          {identity?.isHost && (mode === "solo" || (status?.currentRound || 0) < 4) && <Button disabled={busy} onClick={() => void action(async () => {setStatus(await api.retry(room,identity.participantId));setResult(null);doneResult.current="";setCardRound(0);go("lobby");})}>더 골라보기</Button>}
           {!identity?.isHost && <p className="center muted small">방장이 다시 시작할 때까지 기다려 주세요.</p>}
           {mode === "group" && (status?.participantCount || 0) > 1 && <Button variant="secondary" disabled={busy} onClick={() => void action(searchSplitOptions)}>그룹으로 나눠보기</Button>}
           <Button variant="secondary" onClick={home}>결과 없이 종료</Button>
@@ -1242,7 +1291,7 @@ function App() {
       {showError && (
         <p className="error" role="alert">
           {showError}{" "}
-          {["lobby", "wait", "swipe"].includes(stage) && (
+          {["lobby", "wait", "swipe", "round-decision"].includes(stage) && (
             <button
               className="link"
               onClick={() => {

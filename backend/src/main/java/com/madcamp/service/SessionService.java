@@ -5,6 +5,8 @@ import com.madcamp.dto.SessionDtos.SettingsRequest;
 import com.madcamp.dto.SessionDtos.KickRequest;
 import com.madcamp.dto.SessionDtos.ProposalRequest;
 import com.madcamp.dto.SessionDtos.HostActionRequest;
+import com.madcamp.dto.SessionDtos.DecisionRequest;
+import com.madcamp.dto.SessionDtos.RoundDecision;
 import com.madcamp.dto.SessionDtos.JoinRequest;
 import com.madcamp.dto.SessionDtos.JoinResponse;
 import com.madcamp.dto.SessionDtos.MenuCardDto;
@@ -379,14 +381,14 @@ public class SessionService {
                 .map(c -> toDto(c.menu, c.reason))
                 .toList();
 
-        boolean savedVenue = isGroupVenueMatch(session.getMatchType());
-        String effectiveMatchType = savedVenue ? session.getMatchType() : outcome.matchType;
-        String effectiveReason = savedVenue && session.getRecommendationReason() != null
+        boolean savedChoice = isGroupVenueMatch(session.getMatchType()) || isRoundDecision(session);
+        String effectiveMatchType = savedChoice ? session.getMatchType() : outcome.matchType;
+        String effectiveReason = savedChoice && session.getRecommendationReason() != null
                 ? session.getRecommendationReason()
                 : outcome.reason;
-        String effectiveKeyword = savedVenue && session.getFinalSearchKeyword() != null
+        String effectiveKeyword = savedChoice && session.getFinalSearchKeyword() != null
                 ? session.getFinalSearchKeyword() : outcome.searchKeyword;
-        String effectiveVenue = savedVenue && session.getRecommendedVenueType() != null
+        String effectiveVenue = savedChoice && session.getRecommendedVenueType() != null
                 ? session.getRecommendedVenueType() : outcome.recommendedVenueType;
         return new ResultResponse(
                 sessionId,
@@ -399,8 +401,22 @@ public class SessionService {
                 outcome.respondedParticipants,
                 new ArrayList<>(collectGroupAllergens(sessionId)),
                 recommendedDto,
-                alternatives
+                alternatives,
+                isRoundDecision(session) ? buildRoundDecision(session) : null
         );
+    }
+
+    private boolean isRoundDecision(GroupSession session) {
+        return session.getStatus() == Status.DONE && RoundDecisionPolicy.MATCH_TYPE.equals(session.getMatchType());
+    }
+
+    private RoundDecision buildRoundDecision(GroupSession session) {
+        int nextCount = session.getCurrentRound() < RoundDecisionPolicy.MAX_GROUP_ROUNDS
+                ? Math.min(CARDS_PER_ROUND, availableMenuCandidates(session.getSessionId()).size()) : 0;
+        String venue = session.getRecommendedVenueType();
+        return new RoundDecision(session.getCurrentRound(), RoundDecisionPolicy.MAX_GROUP_ROUNDS,
+                nextCount, RoundDecisionPolicy.canContinue(session.getCurrentRound(), nextCount),
+                "그룹 분할 추천".equals(venue), "전문식당".equals(venue) || "종합식당".equals(venue));
     }
 
     // ==================== 라운드 전환 & 카드 고정 ====================
@@ -409,64 +425,107 @@ public class SessionService {
         String sessionId = session.getSessionId();
         int finishedRound = session.getCurrentRound();
         EvaluationOutcome outcome = evaluateSession(sessionId);
-        boolean finalRound = finishedRound >= MAX_ROUNDS;
-        Optional<EvaluationOutcome> realVenue = tryGroupVenueOutcome(session, outcome, finalRound);
-        if (realVenue.isPresent()) {
-            finalizeSession(session, realVenue.get());
-            return;
-        }
 
-        // B안(각자의 메뉴를 판매하는 식당)을 확인한 다음 A안(만장일치 메뉴)을 사용한다.
-        if (finalRound || (outcome.totalParticipants >= 2 && "UNANIMOUS".equals(outcome.matchType))
-                || (outcome.totalParticipants == 1 && finishedRound >= 2 && outcome.canFinishEarly)) {
-            finalizeSession(session, outcome);
-            return;
-        }
-        if (generateAndSaveRoundCards(sessionId, finishedRound + 1) > 0) {
+        if (outcome.totalParticipants < 2) {
+            // 개인 모드의 기존 종료 조건은 유지한다.
+            if (finishedRound >= MAX_ROUNDS || (finishedRound >= 2 && outcome.canFinishEarly)
+                    || generateAndSaveRoundCards(sessionId, finishedRound + 1) == 0) {
+                finalizeSession(session, outcome);
+                return;
+            }
             session.startRound(finishedRound + 1);
             groupSessionRepository.save(session);
             return;
         }
 
-        // 카드가 소진되었으면 마지막 라운드와 동일한 조건으로 한 번만 탐색한다.
-        finalizeSession(session, tryGroupVenueOutcome(session, outcome, true).orElse(outcome));
+        boolean checkpoint = RoundDecisionPolicy.checkpoint(finishedRound);
+        GroupRoundOptions options = inspectGroupOptions(session, outcome, checkpoint);
+        if (RoundDecisionPolicy.automaticFinish(options.specialist != null, "UNANIMOUS".equals(outcome.matchType))) {
+            finalizeSession(session, options.specialist != null ? options.specialist : outcome);
+            return;
+        }
+
+        // 첫 라운드는 합의가 없으면 다음 5장으로 진행. 2라운드부터 방장에게 선택권을 준다.
+        if (!checkpoint && generateAndSaveRoundCards(sessionId, finishedRound + 1) > 0) {
+            session.startRound(finishedRound + 1);
+            groupSessionRepository.save(session);
+            return;
+        }
+        if (!checkpoint) options = inspectGroupOptions(session, outcome, true);
+        pauseForRoundDecision(session, outcome, options);
     }
 
     private void finalizeSession(GroupSession session) {
         EvaluationOutcome outcome = evaluateSession(session.getSessionId());
-        finalizeSession(session, tryGroupVenueOutcome(session, outcome, true).orElse(outcome));
+        if (outcome.totalParticipants < 2) {
+            finalizeSession(session, outcome);
+            return;
+        }
+        GroupRoundOptions options = inspectGroupOptions(session, outcome, true);
+        if (RoundDecisionPolicy.automaticFinish(options.specialist != null, "UNANIMOUS".equals(outcome.matchType))) {
+            finalizeSession(session, options.specialist != null ? options.specialist : outcome);
+        } else {
+            // 방장이 일찍 종료한 경우에도 분할이 강제로 결정되지는 않는다.
+            pauseForRoundDecision(session, outcome, options);
+        }
     }
 
-    private Optional<EvaluationOutcome> tryGroupVenueOutcome(GroupSession session,
-                                                             EvaluationOutcome outcome,
-                                                             boolean finalRound) {
-        if (outcome.totalParticipants < 2 || !kakaoMapService.isApiConfigured()) {
-            return Optional.empty();
+    private record GroupRoundOptions(EvaluationOutcome specialist, EvaluationOutcome together,
+                                     EvaluationOutcome split, int singleCoverage,
+                                     int splitCoverage, int splitGroups) {
+        static GroupRoundOptions empty() {
+            return new GroupRoundOptions(null, null, null, 0, 0, 0);
         }
-        GroupLikeContext ctx = buildGroupLikeContext(session.getSessionId(), finalRound ? 5 : 3, finalRound);
+    }
+
+    private GroupRoundOptions inspectGroupOptions(GroupSession session, EvaluationOutcome outcome, boolean expanded) {
+        if (outcome.totalParticipants < 2 || !kakaoMapService.isApiConfigured()) return GroupRoundOptions.empty();
+        GroupLikeContext ctx = buildGroupLikeContext(session.getSessionId(), expanded ? 5 : 3, expanded);
         int unanimousSuperLikes = -1;
-        if ("UNANIMOUS".equals(outcome.matchType) && outcome.recommendedMenu != null) {
+        boolean unanimous = "UNANIMOUS".equals(outcome.matchType);
+        if (unanimous && outcome.recommendedMenu != null) {
             unanimousSuperLikes = (int) ctx.superLikesByParticipant().values().stream()
                     .filter(name -> name.equals(outcome.recommendedMenu.getName()))
                     .count();
-            // 이미 모든 슈퍼 좋아요까지 충족하는 만장일치 메뉴가 있으면 불필요한 API 호출 생략.
-            if (unanimousSuperLikes == ctx.superLikesByParticipant().size()) {
-                return Optional.empty();
-            }
+            if (unanimousSuperLikes == ctx.superLikesByParticipant().size()) return GroupRoundOptions.empty();
         }
-        List<RestaurantItem> ranked = findRealGroupRestaurants(session, ctx);
-        Optional<RestaurantItem> full = GroupRestaurantRanking.bestForRound(ranked, outcome.totalParticipants,
-                finalRound, unanimousSuperLikes);
-        if (full.isPresent()) return full.map(best -> upgradeOutcomeToRealVenueMatch(outcome, best));
 
-        // 마지막 라운드(또는 방장이 종료한 경우)에만 완전한 분할안을 확정 후보로 사용한다.
-        // 만장일치 메뉴가 있으면 기존 A안을 유지한다.
-        if (finalRound && !"UNANIMOUS".equals(outcome.matchType)) {
-            return splitPlan(ranked, ctx)
-                    .filter(plan -> plan.unassignedParticipants().isEmpty())
-                    .map(plan -> upgradeOutcomeToSplit(outcome, plan));
+        // 중간 라운드는 전원 만족 식당만 찾고, 결정 시점에서는 기존 후보를 활용해 분할도 분석한다.
+        List<RestaurantItem> ranked = findRealGroupRestaurants(session, ctx, expanded);
+        EvaluationOutcome specialist = GroupRestaurantRanking.bestForRound(ranked, outcome.totalParticipants,
+                        false, unanimousSuperLikes)
+                .map(best -> upgradeOutcomeToRealVenueMatch(outcome, best)).orElse(null);
+        EvaluationOutcome together = GroupRestaurantRanking.bestForRound(ranked, outcome.totalParticipants,
+                        true, unanimousSuperLikes)
+                .map(best -> upgradeOutcomeToRealVenueMatch(outcome, best)).orElse(null);
+        int singleCoverage = ranked.stream().mapToInt(RestaurantItem::coveredCount).max().orElse(0);
+        Optional<GroupSplitPlan> split = expanded && !unanimous && together == null
+                ? splitPlan(ranked, ctx) : Optional.empty();
+        return new GroupRoundOptions(specialist, together,
+                split.filter(plan -> plan.unassignedParticipants().isEmpty())
+                        .map(plan -> upgradeOutcomeToSplit(outcome, plan)).orElse(null),
+                singleCoverage, split.map(GroupSplitPlan::coveredCount).orElse(0),
+                split.map(plan -> plan.groups().size()).orElse(0));
+    }
+
+    private void pauseForRoundDecision(GroupSession session, EvaluationOutcome outcome, GroupRoundOptions options) {
+        String venueType = "절충 메뉴";
+        String reason = options.singleCoverage > 0
+                ? "현재 확인된 한 식당에서 최대 " + options.singleCoverage + "/" + outcome.totalParticipants + "명의 메뉴를 확인했습니다."
+                : "현재 후보에서는 전원 만족 식당을 확인하지 못했습니다.";
+        if (options.together != null) {
+            venueType = options.together.recommendedVenueType;
+            reason = options.together.reason;
+        } else if (options.split != null) {
+            venueType = "그룹 분할 추천";
+            reason = options.split.reason;
+        } else if (options.splitGroups > 1) {
+            reason += " " + options.splitGroups + "곳으로 나누면 " + options.splitCoverage + "/"
+                    + outcome.totalParticipants + "명의 메뉴를 확인할 수 있으나 미배정 인원이 있습니다.";
         }
-        return Optional.empty();
+        Long menuId = outcome.recommendedMenu == null ? null : outcome.recommendedMenu.getId();
+        session.pauseForDecision(menuId, outcome.searchKeyword, venueType, reason);
+        groupSessionRepository.save(session);
     }
 
     private void finalizeSession(GroupSession session, EvaluationOutcome outcome) {
@@ -489,6 +548,9 @@ public class SessionService {
     public RestaurantSearchResponse searchRestaurantsForSession(String sessionId, RestaurantSearchRequest request) {
         GroupSession session = findSessionOrThrow(sessionId);
         ResultResponse result = getResult(sessionId);
+        if (isRoundDecision(session)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "방장의 라운드 결정을 기다리고 있습니다.");
+        }
 
         boolean explicitGroupSearch = request != null && Boolean.TRUE.equals(request.groupSearch())
                 && result.totalParticipants() >= 2
@@ -653,10 +715,10 @@ public class SessionService {
                                     List<String> searchQueries) {
     }
 
-    private List<RestaurantItem> findRealGroupRestaurants(GroupSession session, GroupLikeContext ctx) {
+    private List<RestaurantItem> findRealGroupRestaurants(GroupSession session, GroupLikeContext ctx, boolean allowPartial) {
         if (!kakaoMapService.isApiConfigured() || ctx.likesByParticipant().size() < 2
                 || ctx.searchQueries().isEmpty()
-                || ctx.likesByParticipant().values().stream().anyMatch(List::isEmpty)) {
+                || (!allowPartial && ctx.likesByParticipant().values().stream().anyMatch(List::isEmpty))) {
             return List.of();
         }
         try {
@@ -794,7 +856,7 @@ public class SessionService {
     public SessionStatusResponse settings(String id, SettingsRequest request) {
         GroupSession session = lockSession(id);
         validateHost(session, new HostActionRequest(request.participantId(), request.actionToken()));
-        if (session.getStatus() != Status.WAITING && session.getStatus() != Status.DONE)
+        if (isRoundDecision(session) || (session.getStatus() != Status.WAITING && session.getStatus() != Status.DONE))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "진행 중 위치를 수정할 수 없습니다.");
         if (request.location() == null || request.location().isBlank() || request.location().length() > 255
                 || request.radiusMeters() == null || !List.of(500, 1000, 2000).contains(request.radiusMeters()))
@@ -827,6 +889,48 @@ public class SessionService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "아직 시작하지 않았습니다.");
         if (session.getStatus() != Status.DONE) finalizeSession(session);
         return buildStatusResponse(session);
+    }
+
+    @Transactional
+    public SessionStatusResponse decideRound(String id, DecisionRequest request) {
+        GroupSession session = lockSession(id);
+        if (request == null || request.choice() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "결정 유형이 필요합니다.");
+        }
+        validateHost(session, new HostActionRequest(request.participantId(), request.actionToken()));
+        if (!isRoundDecision(session) || request.round() != session.getCurrentRound()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 라운드 결정이 변경되었습니다.");
+        }
+        switch (request.choice()) {
+            case "CONTINUE" -> resumeNextRound(session, true);
+            case "TOGETHER", "SPLIT" -> {
+                EvaluationOutcome outcome = evaluateSession(id);
+                // 기존 검색 캐시를 사용하며, 후보 데이터가 만료되었으면 조건을 다시 검증한다.
+                GroupRoundOptions options = inspectGroupOptions(session, outcome, true);
+                if ("SPLIT".equals(request.choice())) {
+                    if (options.split == null) {
+                        throw new ResponseStatusException(HttpStatus.CONFLICT, "현재 전원 만족 분할안을 확인할 수 없습니다.");
+                    }
+                    finalizeSession(session, options.split);
+                } else {
+                    finalizeSession(session, options.together != null ? options.together : outcome);
+                }
+            }
+            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "올바르지 않은 결정 유형입니다.");
+        }
+        return buildStatusResponse(session);
+    }
+
+    private void resumeNextRound(GroupSession session, boolean group) {
+        if (group && session.getCurrentRound() >= RoundDecisionPolicy.MAX_GROUP_ROUNDS) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "추가 카드 평가 한도에 도달했습니다.");
+        }
+        int next = session.getCurrentRound() + 1;
+        if (generateAndSaveRoundCards(session.getSessionId(), next) == 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "더 선택할 수 있는 메뉴가 없습니다.");
+        }
+        session.startRound(next);
+        groupSessionRepository.save(session);
     }
 
     @Transactional
@@ -868,13 +972,9 @@ public class SessionService {
     public SessionStatusResponse retry(String id, HostActionRequest request) {
         GroupSession session = lockSession(id);
         validateHost(session, request);
-        if (session.getStatus() != Status.DONE || Boolean.TRUE.equals(session.getSearchApproved()))
+        if (session.getStatus() != Status.DONE || Boolean.TRUE.equals(session.getSearchApproved()) || isRoundDecision(session))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "다시 선택할 수 없는 상태입니다.");
-        int next = session.getCurrentRound() + 1;
-        if (generateAndSaveRoundCards(id, next) == 0)
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "더 선택할 수 있는 메뉴가 없습니다.");
-        session.propose(null);
-        session.startRound(next);
+        resumeNextRound(session, participantRepository.findBySessionId(id).size() >= 2);
         return buildStatusResponse(session);
     }
 
@@ -883,11 +983,7 @@ public class SessionService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "존재하지 않는 세션입니다."));
     }
 
-    private int generateAndSaveRoundCards(String sessionId, int round) {
-        if (roundCardRepository.existsBySessionIdAndRound(sessionId, round)) {
-            return roundCardRepository.findBySessionIdAndRoundOrderByCardOrderAsc(sessionId, round).size();
-        }
-
+    private List<Menu> availableMenuCandidates(String sessionId) {
         Set<String> restrictedAllergens = collectGroupAllergens(sessionId);
         Set<Long> alreadyShownIds = roundCardRepository.findBySessionIdOrderByRoundAscCardOrderAsc(sessionId)
                 .stream()
@@ -897,11 +993,20 @@ public class SessionService {
         GroupSession session = findSessionOrThrow(sessionId);
         Set<String> rejected = new HashSet<>(Arrays.asList(
                 (session.getRejectedProposalIds() == null ? "" : session.getRejectedProposalIds()).split(",")));
-        List<Menu> candidates = menuRepository.findAll().stream()
+        return menuRepository.findAll().stream()
                 .filter(m -> !rejected.contains(m.getId().toString()))
                 .filter(m -> isSafe(m, restrictedAllergens))
                 .filter(m -> !alreadyShownIds.contains(m.getId()))
                 .collect(Collectors.toCollection(ArrayList::new));
+
+    }
+
+    private int generateAndSaveRoundCards(String sessionId, int round) {
+        if (roundCardRepository.existsBySessionIdAndRound(sessionId, round)) {
+            return roundCardRepository.findBySessionIdAndRoundOrderByCardOrderAsc(sessionId, round).size();
+        }
+
+        List<Menu> candidates = availableMenuCandidates(sessionId);
 
         if (candidates.isEmpty()) {
             return 0;

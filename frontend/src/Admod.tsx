@@ -152,7 +152,7 @@ export default function Admod() {
     return () => {
       active = false;
     };
-  }, [sessionId, status?.status, status?.proposal?.id, status?.searchApproved]);
+  }, [sessionId, status?.status, status?.matchType, status?.currentRound, status?.proposal?.id, status?.searchApproved]);
 
   async function connectRoom() {
     const raw = roomInput.trim();
@@ -564,7 +564,11 @@ export default function Admod() {
               결과: <strong>{result.matchType}</strong> — {result.reason}
             </p>
           )}
-          {status.searchApproved ? (
+          {status.matchType === "ROUND_DECISION" ? (
+            <p style={{ color: "#1d4ed8", fontSize: 13 }}>
+              {status.currentRound}라운드 완료. 메인 앱에서 방장이 카드 추가, 분할 또는 현재 추천을 선택하면 동기화됩니다.
+            </p>
+          ) : status.searchApproved ? (
             <span style={{ fontSize: 13, color: "#16a34a", fontWeight: 600 }}>✓ 음식점 검색이 승인되었습니다.</span>
           ) : status.proposal ? (
             <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>

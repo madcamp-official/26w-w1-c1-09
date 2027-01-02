@@ -57,9 +57,18 @@ export interface Swipe {
   liked: boolean;
   superLiked?: boolean;
 }
+export type RoundChoice = "CONTINUE" | "TOGETHER" | "SPLIT";
+export interface RoundDecision {
+  round: number;
+  maxRounds: number;
+  nextCardCount: number;
+  canContinue: boolean;
+  canSplit: boolean;
+  fullSingleAvailable: boolean;
+}
 export interface Result {
   sessionId: string;
-  matchType: "UNANIMOUS" | "VENUE_COMPROMISE" | "GROUP_SPLIT" | "COMPROMISE" | "NO_MATCH";
+  matchType: "UNANIMOUS" | "VENUE_COMPROMISE" | "GROUP_SPLIT" | "ROUND_DECISION" | "COMPROMISE" | "NO_MATCH";
   reason: string;
   searchKeyword: string;
   recommendedVenueType: string | null;
@@ -69,6 +78,7 @@ export interface Result {
   appliedAllergens: string[];
   recommendedMenu: MenuCard | null;
   alternatives: MenuCard[];
+  roundDecision?: RoundDecision | null;
 }
 export interface Origin {
   inputQuery: string;
@@ -213,6 +223,8 @@ export const api = {
     request<SessionStatus>(path(id) + "/kick", { participantId, targetParticipantId }),
   finish: (id: string, participantId: string) =>
     request<SessionStatus>(path(id) + "/finish", { participantId }),
+  decideRound: (id: string, participantId: string, round: number, choice: RoundChoice) =>
+    request<SessionStatus>(path(id) + "/decision", { participantId, round, choice }),
   approve: (id: string, participantId: string) =>
     request<SessionStatus>(path(id) + "/approve", { participantId }),
   agree: (id: string, participantId: string, menuId: number) =>

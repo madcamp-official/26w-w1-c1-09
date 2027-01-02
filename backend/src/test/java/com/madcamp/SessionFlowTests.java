@@ -94,7 +94,12 @@ class SessionFlowTests {
                 second.stream().map(c -> new SwipeItem(c.id(), false)).toList()));
         var afterSecond = sessions.submitSwipes(id, new SwipeBatchRequest(guest.participantId(), guest.actionToken(), 2,
                 second.stream().map(c -> new SwipeItem(c.id(), c.id().equals(guestLiked))).toList()));
-        assertEquals(3, afterSecond.currentRound());
+        assertEquals(2, afterSecond.currentRound());
+        assertEquals("DONE", afterSecond.sessionStatus());
+        assertEquals("ROUND_DECISION", sessions.getResult(id).matchType());
+        assertTrue(sessions.getResult(id).roundDecision().canContinue());
+        assertEquals(3, sessions.decideRound(id,
+                new DecisionRequest(host.participantId(), host.actionToken(), 2, "CONTINUE")).currentRound());
         var third = sessions.getCards(id, 3).cards();
         assertEquals(5, third.size());
         assertFalse(third.stream().anyMatch(c -> reason.equals(c.selectionReason())));
@@ -116,5 +121,98 @@ class SessionFlowTests {
         var second = sessions.getCards(id, 2).cards();
         assertEquals(5, second.size());
         assertTrue(second.stream().allMatch(c -> "아직 선택하지 못한 취향 맞춤 탐색".equals(c.selectionReason())));
+    }
+
+    @Test
+    void checkpointRequiresHostDecisionAndRejectsStaleOrUnavailableActions() {
+        var created = sessions.createSession();
+        String id = created.sessionId();
+        var host = sessions.joinSession(id, new JoinRequest(null, "방장", List.of(), null, null));
+        var guest = sessions.joinSession(id, new JoinRequest(null, "친구", List.of(), null, null));
+        var auth = new HostActionRequest(host.participantId(), host.actionToken());
+        sessions.startSession(id, auth);
+
+        allDislike(id, host, guest, 1);
+        allDislike(id, host, guest, 2);
+        var paused = sessions.getSessionStatus(id);
+        assertEquals("DONE", paused.status());
+        assertEquals("ROUND_DECISION", paused.matchType());
+        assertEquals(created.inviteCode(), paused.inviteCode());
+        assertFalse(paused.searchApproved());
+        var decision = sessions.getResult(id).roundDecision();
+        assertNotNull(decision);
+        assertEquals(5, decision.nextCardCount());
+        assertTrue(decision.canContinue());
+        assertFalse(decision.canSplit());
+        assertFalse(decision.fullSingleAvailable());
+
+        assertEquals(403, assertThrows(ResponseStatusException.class, () ->
+                sessions.decideRound(id, new DecisionRequest(guest.participantId(), guest.actionToken(), 2, "CONTINUE")))
+                .getStatusCode().value());
+        assertEquals(409, assertThrows(ResponseStatusException.class, () ->
+                sessions.decideRound(id, new DecisionRequest(host.participantId(), host.actionToken(), 1, "CONTINUE")))
+                .getStatusCode().value());
+        assertEquals(409, assertThrows(ResponseStatusException.class, () ->
+                sessions.decideRound(id, new DecisionRequest(host.participantId(), host.actionToken(), 2, "SPLIT")))
+                .getStatusCode().value());
+        assertEquals(409, assertThrows(ResponseStatusException.class, () -> sessions.approve(id, auth))
+                .getStatusCode().value());
+
+        var together = sessions.decideRound(id, new DecisionRequest(host.participantId(), host.actionToken(), 2, "TOGETHER"));
+        assertEquals("DONE", together.status());
+        assertNotEquals("ROUND_DECISION", together.matchType());
+        assertNull(together.inviteCode());
+        assertNull(sessions.getResult(id).roundDecision());
+    }
+
+    @Test
+    void groupCanRequestTwoMoreRoundsButCannotExceedTwentyCards() {
+        String id = sessions.createSession().sessionId();
+        var host = sessions.joinSession(id, new JoinRequest(null, "방장", List.of(), null, null));
+        var guest = sessions.joinSession(id, new JoinRequest(null, "친구", List.of(), null, null));
+        sessions.startSession(id, new HostActionRequest(host.participantId(), host.actionToken()));
+        for (int round = 1; round <= 4; round++) {
+            allDislike(id, host, guest, round);
+            if (round == 1) continue;
+            var paused = sessions.getResult(id);
+            assertEquals("ROUND_DECISION", paused.matchType());
+            assertEquals(round < 4, paused.roundDecision().canContinue());
+            if (round < 4) {
+                var next = sessions.decideRound(id, new DecisionRequest(host.participantId(), host.actionToken(), round, "CONTINUE"));
+                assertEquals(round + 1, next.currentRound());
+                assertNull(next.matchType());
+                assertFalse(next.searchApproved());
+            }
+        }
+        assertEquals(0, sessions.getResult(id).roundDecision().nextCardCount());
+        assertEquals(409, assertThrows(ResponseStatusException.class, () ->
+                sessions.decideRound(id, new DecisionRequest(host.participantId(), host.actionToken(), 4, "CONTINUE")))
+                .getStatusCode().value());
+        assertEquals(409, assertThrows(ResponseStatusException.class, () ->
+                sessions.retry(id, new HostActionRequest(host.participantId(), host.actionToken())))
+                .getStatusCode().value());
+    }
+
+    @Test
+    void unanimousGroupStillFinishesAfterFirstRound() {
+        String id = sessions.createSession().sessionId();
+        var host = sessions.joinSession(id, new JoinRequest(null, "방장", List.of(), null, null));
+        var guest = sessions.joinSession(id, new JoinRequest(null, "친구", List.of(), null, null));
+        sessions.startSession(id, new HostActionRequest(host.participantId(), host.actionToken()));
+        List<SwipeItem> same = sessions.getCards(id, 1).cards().stream()
+                .map(c -> new SwipeItem(c.id(), true)).toList();
+        sessions.submitSwipes(id, new SwipeBatchRequest(host.participantId(), host.actionToken(), 1, same));
+        sessions.submitSwipes(id, new SwipeBatchRequest(guest.participantId(), guest.actionToken(), 1, same));
+        assertEquals("UNANIMOUS", sessions.getResult(id).matchType());
+        assertEquals(1, sessions.getSessionStatus(id).currentRound());
+        assertNull(sessions.getResult(id).roundDecision());
+    }
+
+    private void allDislike(String id, JoinResponse host, JoinResponse guest, int round) {
+        List<SwipeItem> answers = sessions.getCards(id, round).cards().stream()
+                .map(c -> new SwipeItem(c.id(), false)).toList();
+        assertEquals(5, answers.size());
+        sessions.submitSwipes(id, new SwipeBatchRequest(host.participantId(), host.actionToken(), round, answers));
+        sessions.submitSwipes(id, new SwipeBatchRequest(guest.participantId(), guest.actionToken(), round, answers));
     }
 }

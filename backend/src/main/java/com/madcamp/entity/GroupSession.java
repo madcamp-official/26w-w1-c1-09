@@ -68,11 +68,29 @@ public class GroupSession {
 
     public void startRound(int round) {
         this.currentRound = round;
+        // 이전 결정/결과 상태가 추가 라운드에 남지 않게 한다.
+        this.finalMenuId = null;
+        this.finalSearchKeyword = null;
+        this.matchType = null;
+        this.recommendedVenueType = null;
+        this.recommendationReason = null;
+        this.propose(null);
         this.status = switch (round) {
             case 1 -> Status.ROUND1;
             case 2 -> Status.ROUND2;
             default -> Status.ROUND3;
         };
+    }
+
+    public void pauseForDecision(Long menuId, String searchKeyword, String venueType, String reason) {
+        this.finalMenuId = menuId;
+        this.finalSearchKeyword = searchKeyword;
+        this.matchType = "ROUND_DECISION";
+        this.recommendedVenueType = venueType;
+        this.recommendationReason = reason;
+        this.status = Status.DONE;
+        this.propose(null);
+        // 결정을 기다리는 동안 기존 방 코드는 유지하고 최종 완료 시 회수한다.
     }
 
     public void complete(Long finalMenuId, String finalSearchKeyword, String matchType,

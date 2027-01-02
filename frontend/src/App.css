@@ -833,3 +833,17 @@
 .split-group .button { width: 100%; min-height: 38px; font-size: 13px; }
 .split-unassigned { margin-top: 12px; border: 1px solid #e8d6ae; }
 .split-unassigned h3 { color: #956114; font-size: 15px; }
+
+/* Group round checkpoint: host chooses whether to continue or accept a result. */
+.stage-round-decision .room-title { margin: 40px 0 6px; }
+.decision-summary {
+  border: 1px solid #dce9fb;
+  background: #f5f9ff;
+  padding: 16px;
+  border-radius: 14px;
+  display: grid;
+  gap: 9px;
+}
+.decision-summary strong { color: #315d94; font-size: 17px; line-height: 1.4; }
+.decision-summary p { color: #475569; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.decision-actions { margin-top: 18px; }

@@ -5,6 +5,7 @@ import com.madcamp.dto.SessionDtos.SettingsRequest;
 import com.madcamp.dto.SessionDtos.KickRequest;
 import com.madcamp.dto.SessionDtos.ProposalRequest;
 import com.madcamp.dto.SessionDtos.HostActionRequest;
+import com.madcamp.dto.SessionDtos.DecisionRequest;
 import com.madcamp.dto.SessionDtos.JoinRequest;
 import com.madcamp.dto.SessionDtos.JoinResponse;
 import com.madcamp.dto.SessionDtos.ResultResponse;
@@ -73,6 +74,14 @@ public class SessionController {
     @PostMapping("/{sessionId}/finish")
     public SessionStatusResponse finish(@PathVariable String sessionId, @RequestBody HostActionRequest request) {
         return sessionService.finish(sessionId, request);
+    }
+
+    @PostMapping("/{sessionId}/decision")
+    public SessionStatusResponse decideRound(
+            @PathVariable String sessionId,
+            @RequestBody DecisionRequest request
+    ) {
+        return sessionService.decideRound(sessionId, request);
     }
 
     @PostMapping("/{sessionId}/approve")
