@@ -17,6 +17,7 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
   const [profile, setProfile] = useState<TasteProfile | null>(null);
   const [drag, setDrag] = useState(0);
   const [sending, setSending] = useState(false);
+  const [selectedVote, setSelectedVote] = useState<boolean | null>(null);
   const [error, setError] = useState("");
   const pointer = useRef<number | null>(null);
   const lock = useRef(false);
@@ -30,6 +31,7 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
       setIndex(0);
       setResponses([]);
       setDrag(0);
+      setSelectedVote(null);
       setView("swipe");
     } catch (e) {
       setError(e instanceof Error ? e.message : "카드를 불러오지 못했어요.");
@@ -58,13 +60,17 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
     };
   }, []);
 
-  async function animateVote(liked: boolean) {
+  async function animateVote(liked: boolean, fromButton = false) {
     if (sending || lock.current) return;
     const current = cards[index];
     if (!current) return;
     lock.current = true;
     setSending(true);
     setError("");
+    setSelectedVote(liked);
+    // Paint the selected blue icon first when tapping a button, then swipe.
+    // Drag gestures already show the active icon, so they need no extra delay.
+    if (fromButton) await new Promise((r) => window.setTimeout(r, 160));
     setDrag(liked ? 440 : -440);
     await new Promise((r) => window.setTimeout(r, 220));
 
@@ -74,6 +80,7 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
       setResponses(nextResponses);
       setIndex(index + 1);
       setDrag(0);
+      setSelectedVote(null);
       setSending(false);
       lock.current = false;
       return;
@@ -87,6 +94,7 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
       setError(e instanceof Error ? e.message : "취향 저장에 실패했어요.");
     } finally {
       setDrag(0);
+      setSelectedVote(null);
       setSending(false);
       lock.current = false;
     }
@@ -110,6 +118,8 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
 
   if (view === "swipe" && cards[index]) {
     const card = cards[index];
+    const liked = selectedVote === true || (selectedVote === null && drag > 40);
+    const disliked = selectedVote === false || (selectedVote === null && drag < -40);
     return (
       <>
         <button className="plain back taste-swipe-close" onClick={onClose} aria-label="닫기">
@@ -122,8 +132,8 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
               className={
                 i < index
                   ? "filled"
-                  : i === index && drag
-                    ? drag > 0
+                  : i === index && (liked || disliked)
+                    ? liked
                       ? "liking"
                       : "disliking"
                     : ""
@@ -133,7 +143,7 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
         </div>
         <div
           className={
-            "card-deck taste-swipe-deck" + (Math.abs(drag) > 30 || sending ? " revealing" : "")
+            "card-deck taste-swipe-deck" + (Math.abs(drag) > 30 ? " revealing" : "")
           }
         >
           {[cards[index + 1], card].filter((item): item is MenuCard => !!item).map((item) => {
@@ -177,13 +187,13 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
                 <MenuImage menu={item} />
                 <h2>{item.name}</h2>
                 <div className="votes" style={current ? undefined : { visibility: "hidden" }}>
-                  <button aria-label="별로예요" disabled={!current || sending} className="vote"
-                    onClick={() => void animateVote(false)}>
-                    <img src={current && drag < -40 ? dislikeActive : dislikeIcon} alt="" />
+                  <button aria-label="별로예요" disabled={!current || sending} className={"vote" + (current && disliked ? " is-selected" : "")}
+                    onClick={() => void animateVote(false, true)}>
+                    <img src={current && disliked ? dislikeActive : dislikeIcon} alt="" />
                   </button>
-                  <button aria-label="좋아요" disabled={!current || sending} className="vote yes"
-                    onClick={() => void animateVote(true)}>
-                    <img src={current && drag > 40 ? likeActive : likeIcon} alt="" />
+                  <button aria-label="좋아요" disabled={!current || sending} className={"vote yes" + (current && liked ? " is-selected" : "")}
+                    onClick={() => void animateVote(true, true)}>
+                    <img src={current && liked ? likeActive : likeIcon} alt="" />
                   </button>
                 </div>
               </div>
@@ -191,7 +201,7 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
           })}
         </div>
         <p className="swipe-hint">
-          ({index + 1}/{cards.length}) 카드를 좌우로 밀어 평소 취향을 알려주세요
+          카드를 좌우로 밀어 평소 취향을 알려주세요
         </p>
         {error && (
           <p className="error" role="alert">

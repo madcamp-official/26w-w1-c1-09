@@ -1,5 +1,5 @@
-import { useRef } from "react";
-import type { PointerEvent } from "react";
+import { useCallback, useEffect, useRef } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
 import type { TasteProfile } from "./api";
 import { Button } from "./components";
 import spicySoup from "./assets/taste/spicy-soup.png";
@@ -56,54 +56,74 @@ export function TasteResult({
     ].filter(Boolean).join(" ");
   const lines = summary.split(/(?<=[.!?])\s+/u).filter(Boolean);
 
-  function tilt(x: number, y: number) {
+  const tilt = useCallback((x: number, y: number) => {
     const el = surface.current;
     if (!el) return;
     const nx = clamp(x, -1, 1);
     const ny = clamp(y, -1, 1);
     el.dataset.tilting = "true";
-    el.style.setProperty("--taste-rx", (-ny * 17).toFixed(2) + "deg");
-    el.style.setProperty("--taste-ry", (nx * 32).toFixed(2) + "deg");
+    el.style.setProperty("--taste-rx", (-ny * 9).toFixed(2) + "deg");
+    el.style.setProperty("--taste-ry", (nx * 19).toFixed(2) + "deg");
     el.style.setProperty("--taste-light-x", (50 + nx * 42).toFixed(1) + "%");
     el.style.setProperty("--taste-light-y", (50 + ny * 35).toFixed(1) + "%");
     el.style.setProperty("--taste-hue-shift", (nx * 75).toFixed(1) + "deg");
-    el.style.setProperty("--taste-shadow-x", (-nx * 19).toFixed(1) + "px");
-    el.style.setProperty("--taste-shadow-y", (15 - ny * 10).toFixed(1) + "px");
-  }
+    el.style.setProperty("--taste-shadow-x", (-nx * 11).toFixed(1) + "px");
+    el.style.setProperty("--taste-shadow-y", (15 - ny * 6).toFixed(1) + "px");
+  }, []);
 
-  function reset() {
+  const reset = useCallback(() => {
     const el = surface.current;
     if (!el) return;
     delete el.dataset.tilting;
     for (const name of ["rx", "ry", "light-x", "light-y", "hue-shift", "shadow-x", "shadow-y"]) {
       el.style.removeProperty("--taste-" + name);
     }
-  }
+  }, []);
 
-  // Use the stable result-page hit area for hover, not the rotating article.
-  // This also catches a mouse just outside the card's left/right edges.
-  function hover(event: PointerEvent<HTMLDivElement>) {
-    if (event.pointerType !== "mouse" || touch.current) return;
-    const rect = surface.current?.getBoundingClientRect();
-    if (!rect || !rect.width || !rect.height) return;
-    if (event.clientX < rect.left - 40 || event.clientX > rect.right + 40 ||
-        event.clientY < rect.top - 36 || event.clientY > rect.bottom + 36) {
-      reset();
-      return;
+  // Track the mouse beyond the phone frame as well as on the card itself.
+  // A larger normalization range lets the card turn gradually instead of
+  // reaching its maximum tilt as soon as the mouse reaches a card edge.
+  useEffect(() => {
+    function hover(event: PointerEvent) {
+      if (event.pointerType !== "mouse" || touch.current) return;
+      const rect = surface.current?.getBoundingClientRect();
+      if (!rect || !rect.width || !rect.height) return;
+      const padX = 140;
+      const padY = 100;
+      const x = event.clientX - (rect.left + rect.width / 2);
+      const y = event.clientY - (rect.top + rect.height / 2);
+      if (Math.abs(x) > rect.width / 2 + padX ||
+          Math.abs(y) > rect.height / 2 + padY) {
+        reset();
+        return;
+      }
+      tilt(x / (rect.width / 2 + padX * .7),
+        y / (rect.height / 2 + padY * .7));
     }
-    tilt((event.clientX - rect.left) / rect.width * 2 - 1,
-      (event.clientY - rect.top) / rect.height * 2 - 1);
-  }
+    function leave(event: PointerEvent) {
+      if (event.pointerType === "mouse" && event.relatedTarget === null) reset();
+    }
+    window.addEventListener("pointermove", hover, { passive: true });
+    window.addEventListener("pointerout", leave, { passive: true });
+    window.addEventListener("blur", reset);
+    window.addEventListener("scroll", reset, { passive: true });
+    return () => {
+      window.removeEventListener("pointermove", hover);
+      window.removeEventListener("pointerout", leave);
+      window.removeEventListener("blur", reset);
+      window.removeEventListener("scroll", reset);
+    };
+  }, [tilt, reset]);
 
-  function move(event: PointerEvent<HTMLDivElement>) {
+  function move(event: ReactPointerEvent<HTMLDivElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
     if (touch.current?.id === event.pointerId) {
-      tilt((event.clientX - touch.current.x) / (rect.width * .28),
-        (event.clientY - touch.current.y) / (rect.height * .5));
+      tilt((event.clientX - touch.current.x) / (rect.width * .4),
+        (event.clientY - touch.current.y) / (rect.height * .65));
     }
   }
 
-  function end(event: PointerEvent<HTMLDivElement>) {
+  function end(event: ReactPointerEvent<HTMLDivElement>) {
     if (touch.current?.id !== event.pointerId) return;
     touch.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) {
@@ -113,8 +133,7 @@ export function TasteResult({
   }
 
   return (
-    <div className="taste-result" onPointerMove={hover} onPointerEnter={hover}
-      onPointerLeave={(event) => { if (event.pointerType === "mouse") reset(); }}>
+    <div className="taste-result">
       <h1 className="taste-result-heading">취향 테스트 카드를 받았어요</h1>
       <div
         className="taste-card-scene"

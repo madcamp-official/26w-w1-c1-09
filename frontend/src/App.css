@@ -645,3 +645,6 @@
     top: calc(10px + env(safe-area-inset-top));
   }
 }
+
+/* The vote is locked against duplicate taps, but its blue feedback stays vivid. */
+.taste-swipe-deck .vote.is-selected:disabled { opacity: 1; }

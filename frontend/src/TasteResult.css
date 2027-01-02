@@ -37,7 +37,7 @@
   --taste-shadow-x: 0px;
   --taste-shadow-y: 15px;
   position: relative;
-  perspective: 610px;
+  perspective: 850px;
   perspective-origin: center;
   transform-style: preserve-3d;
   pointer-events: auto;
@@ -87,7 +87,7 @@
   border-radius: inherit;
   background: linear-gradient(115deg, #dbe4f3, #fff 43%, #e6e9f2);
   border: 1px solid rgba(203,216,236,.8);
-  transform: translateZ(-6px);
+  transform: translateZ(-4px);
   pointer-events: none;
 }
 .taste-card-foil,
@@ -97,24 +97,25 @@
   border-radius: inherit;
   pointer-events: none;
 }
+/* Keep the iridescence and all printed content on the same card face. */
 .taste-card-foil {
   background:
     radial-gradient(ellipse at var(--taste-light-x) var(--taste-light-y),
-      rgba(205,222,255,.32), transparent 62%),
+      rgba(205,222,255,.42), transparent 65%),
     linear-gradient(calc(122deg + var(--taste-hue-shift)),
-      transparent 13%, rgba(239,211,236,.32) 29%, rgba(213,229,255,.38) 43%,
-      rgba(219,246,233,.30) 57%, rgba(255,241,216,.24) 69%, transparent 86%);
-  opacity: .48;
+      transparent 13%, rgba(239,211,236,.38) 29%, rgba(213,229,255,.46) 43%,
+      rgba(219,246,233,.36) 57%, rgba(255,241,216,.28) 69%, transparent 86%);
+  opacity: .62;
   transition: opacity 360ms ease;
 }
 .taste-card-glare {
   background: radial-gradient(ellipse at var(--taste-light-x) var(--taste-light-y),
-    rgba(255,255,255,.97), rgba(255,255,255,.35) 22%, transparent 56%);
-  opacity: .35;
+    rgba(255,255,255,.98), rgba(255,255,255,.48) 22%, transparent 58%);
+  opacity: .42;
   transition: opacity 360ms ease;
 }
-.taste-card-scene[data-tilting="true"] .taste-card-foil { opacity: .82; }
-.taste-card-scene[data-tilting="true"] .taste-card-glare { opacity: .64; }
+.taste-card-scene[data-tilting="true"] .taste-card-foil { opacity: .96; }
+.taste-card-scene[data-tilting="true"] .taste-card-glare { opacity: .72; }
 
 .screen .taste-card .taste-card-title {
   margin: 0;
@@ -126,7 +127,6 @@
   letter-spacing: -.05em;
   text-align: center;
   overflow-wrap: anywhere;
-  transform: translateZ(24px);
 }
 
 .taste-card-illustration {
@@ -137,7 +137,6 @@
   max-width: 75%;
   height: 150px;
   margin: 24px auto;
-  transform: translateZ(48px);
 }
 .taste-card-illustration img {
   width: 100%;
@@ -157,7 +156,6 @@
   letter-spacing: -.025em;
   text-align: center;
   overflow-wrap: anywhere;
-  transform: translateZ(18px);
 }
 .taste-card-summary span { display: block; }
 
@@ -168,7 +166,6 @@
   object-fit: contain;
   margin-top: auto;
   padding: 0;
-  transform: translateZ(14px);
 }
 .taste-card-summary + .taste-card-logo { margin-top: 30px; }
 
