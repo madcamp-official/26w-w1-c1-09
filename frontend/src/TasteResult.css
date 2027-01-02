@@ -1,33 +1,26 @@
-/* Scoped to the taste-test result, not the restaurant or swipe screens. */
-.phone.stage-taste:has(.taste-result) {
+/* Taste results and the gallery use the same clean, readable card surface. */
+.phone.stage-taste:has(.taste-result, .taste-gallery) {
   background: linear-gradient(151.6deg, #95bbea -36.6%, #d3e6fe 115.8%);
 }
-
 .taste-result {
   display: flex;
   flex: 1;
   flex-direction: column;
   align-items: center;
-  /* Extend the stable hover area to the phone edges without moving content. */
-  width: calc(100% + 64px);
-  padding-inline: 32px;
-  align-self: center;
+  width: 100%;
   min-width: 0;
-  padding-top: clamp(36px, 13.65vh, 116px);
-  padding-bottom: 0;
-  font-family: "Pretendard Variable", Pretendard, sans-serif;
+  padding-top: clamp(22px, 7vh, 60px);
+  padding-bottom: 8px;
 }
-
 .screen .taste-result .taste-result-heading {
-  color: white;
+  color: #28496e;
   text-align: center;
-  font-size: clamp(19px, 6vw, 24px);
-  font-weight: 600;
+  font-size: clamp(21px, 6vw, 26px);
+  font-weight: 700;
   line-height: 1.28;
   letter-spacing: -.035em;
-  margin: 0 0 clamp(26px, 6.1vh, 52px);
+  margin: 0 0 clamp(22px, 4vh, 38px);
 }
-
 .taste-card-scene {
   --taste-rx: 0deg;
   --taste-ry: 0deg;
@@ -37,10 +30,8 @@
   --taste-shadow-x: 0px;
   --taste-shadow-y: 15px;
   position: relative;
-  perspective: 850px;
+  perspective: 1000px;
   perspective-origin: center;
-  transform-style: preserve-3d;
-  pointer-events: auto;
   width: 100%;
   max-width: 329px;
   touch-action: pan-y;
@@ -48,159 +39,261 @@
   -webkit-user-select: none;
   cursor: grab;
 }
-
 .taste-card-scene[data-tilting="true"] { cursor: grabbing; }
-
 .taste-card {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: flex-start;
   position: relative;
+  isolation: isolate;
   width: 100%;
-  min-height: 397px;
-  padding: 32px 16px;
-  border: 1px solid rgba(255,255,255,.96);
-  border-radius: 12px;
-  background: linear-gradient(135deg, #fff 8%, #fbfcff 47%, #fff 76%, #f9faff);
-  box-shadow: 0 12px 40px rgba(54,81,121,.22), 0 2px 6px rgba(49,73,106,.10),
-    inset 0 0 0 1px rgba(203,214,240,.33);
-  transform-style: preserve-3d;
-  transform: rotateX(var(--taste-rx)) rotateY(var(--taste-ry));
-  backface-visibility: hidden;
-  will-change: transform;
-  transition: transform 620ms cubic-bezier(.18,.82,.26,1.12), box-shadow 400ms ease;
-  /* The untransformed scene is the event target, avoiding edge flicker. */
+  min-height: 375px;
+  padding: 28px 18px 24px;
+  border: 1px solid #ffffff;
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 12px 32px rgba(54,81,121,.21), inset 0 0 0 1px #dce7f5;
+  /* No transform or permanent GPU layer at rest: keep the printed face sharp. */
+  transform: none;
+  transition: transform 420ms cubic-bezier(.18,.82,.26,1), box-shadow 280ms ease;
   pointer-events: none;
 }
-
 .taste-card-scene[data-tilting="true"] .taste-card {
-  transition: transform 85ms ease-out, box-shadow 180ms ease;
-  box-shadow: var(--taste-shadow-x) var(--taste-shadow-y) 44px rgba(54,81,121,.32), 0 4px 9px rgba(49,73,106,.14);
+  transform: rotateX(var(--taste-rx)) rotateY(var(--taste-ry));
+  transition: transform 100ms ease-out, box-shadow 160ms ease;
+  box-shadow: var(--taste-shadow-x) var(--taste-shadow-y) 32px rgba(54,81,121,.28),
+    inset 0 0 0 1px #dce7f5;
 }
-
-/* A thin pearl edge gives the rotating card a readable physical thickness. */
-.taste-card::before {
-  content: "";
-  position: absolute;
-  inset: 1px;
-  border-radius: inherit;
-  background: linear-gradient(115deg, #dbe4f3, #fff 43%, #e6e9f2);
-  border: 1px solid rgba(203,216,236,.8);
-  transform: translateZ(-4px);
-  pointer-events: none;
-}
+/* Foil and light stay behind the printed content, not on top of it. */
 .taste-card-foil,
 .taste-card-glare {
   position: absolute;
-  inset: 0;
+  inset: 1px;
+  z-index: 0;
   border-radius: inherit;
   pointer-events: none;
+  transition: opacity 260ms ease;
 }
-/* Keep the iridescence and all printed content on the same card face. */
 .taste-card-foil {
   background:
     radial-gradient(ellipse at var(--taste-light-x) var(--taste-light-y),
-      rgba(205,222,255,.42), transparent 65%),
+      #e0edff, transparent 63%),
     linear-gradient(calc(122deg + var(--taste-hue-shift)),
-      transparent 13%, rgba(239,211,236,.38) 29%, rgba(213,229,255,.46) 43%,
-      rgba(219,246,233,.36) 57%, rgba(255,241,216,.28) 69%, transparent 86%);
-  opacity: .62;
-  transition: opacity 360ms ease;
+      transparent 12%, #f2ddee 28%, #dceaff 44%, #e1f5ea 58%, #fff0da 72%, transparent 87%);
+  opacity: .18;
 }
 .taste-card-glare {
   background: radial-gradient(ellipse at var(--taste-light-x) var(--taste-light-y),
-    rgba(255,255,255,.98), rgba(255,255,255,.48) 22%, transparent 58%);
-  opacity: .42;
-  transition: opacity 360ms ease;
+    #fff, rgba(255,255,255,.35) 24%, transparent 58%);
+  opacity: .10;
 }
-.taste-card-scene[data-tilting="true"] .taste-card-foil { opacity: .96; }
-.taste-card-scene[data-tilting="true"] .taste-card-glare { opacity: .72; }
-
+.taste-card-scene[data-tilting="true"] .taste-card-foil { opacity: .42; }
+.taste-card-scene[data-tilting="true"] .taste-card-glare { opacity: .20; }
+.screen .taste-card .taste-card-title,
+.taste-card-illustration,
+.taste-card-summary,
+.taste-card-logo {
+  position: relative;
+  z-index: 1;
+}
 .screen .taste-card .taste-card-title {
   margin: 0;
-  position: relative;
-  color: #95bbea;
-  font-size: clamp(25px, 9vw, 36px);
-  line-height: 1.2;
-  font-weight: 600;
+  color: #305f92;
+  font-size: clamp(24px, 7.4vw, 32px);
+  font-weight: 750;
+  line-height: 1.25;
   letter-spacing: -.05em;
   text-align: center;
   overflow-wrap: anywhere;
+  word-break: keep-all;
 }
-
 .taste-card-illustration {
-  position: relative;
   display: grid;
   place-items: center;
-  width: 150px;
-  max-width: 75%;
-  height: 150px;
-  margin: 24px auto;
+  width: 178px;
+  max-width: 85%;
+  height: 178px;
+  flex-shrink: 0;
+  margin: 12px auto 16px;
 }
-.taste-card-illustration img {
+.taste-card-illustration img,
+.taste-gallery-tile img {
   width: 100%;
   height: 100%;
   object-fit: contain;
+  filter: saturate(1.12) contrast(1.07) drop-shadow(0 6px 8px #456b9320);
 }
-
 .taste-card-summary {
-  position: relative;
   margin: 0;
   width: 100%;
   min-height: 44px;
-  color: #666b73;
-  font-size: 12px;
-  font-weight: 400;
-  line-height: 1.8;
-  letter-spacing: -.025em;
+  color: #3b4b60;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.65;
+  letter-spacing: -.02em;
   text-align: center;
   overflow-wrap: anywhere;
 }
 .taste-card-summary span { display: block; }
-
 .taste-card-logo {
-  position: relative;
-  width: 46px;
-  height: 16px;
+  width: 52px;
+  height: 18px;
   object-fit: contain;
   margin-top: auto;
   padding: 0;
 }
-.taste-card-summary + .taste-card-logo { margin-top: 30px; }
-
+.taste-card-summary + .taste-card-logo { margin-top: 22px; }
 .taste-result-actions {
   width: 100%;
   max-width: 329px;
-  padding-top: 36px;
+  padding-top: 24px;
   margin-top: auto;
+  gap: 10px;
 }
-
 .phone.stage-taste:not(.brand) .taste-result-actions .button {
-  color: var(--blue);
+  color: #305f92;
   background: white;
   border-color: white;
 }
 .phone.stage-taste:not(.brand) .taste-result-actions .button.blue-outline {
-  color: white;
+  color: #294d75;
   background: transparent;
-  border-color: white;
+  border-color: #527da9;
+}
+.taste-gallery-link {
+  align-self: center;
+  border: 0;
+  background: transparent;
+  color: #294d75;
+  font-size: 13px;
+  font-weight: 650;
+  padding: 7px 4px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.taste-swipe-deck ~ .taste-gallery-link { margin-top: -6px; }
+.taste-swipe-deck ~ .swipe-hint { margin-bottom: 0; }
+
+/* Browse the full set without submitting or restarting the test. */
+.taste-gallery {
+  width: 100%;
+  min-width: 0;
+  padding-bottom: 12px;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 14px;
+}
+.taste-gallery-header {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) 30px;
+  align-items: center;
+  gap: 6px;
+  min-height: 38px;
+}
+.taste-gallery-header .taste-gallery-back {
+  width: 30px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  color: #294d75;
+  font-size: 24px;
+  border-radius: 8px;
+}
+.screen .taste-gallery-header h1 {
+  text-align: center;
+  color: #294d75;
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -.04em;
+  outline: none;
+}
+.taste-gallery-intro {
+  color: #3b5573;
+  font-size: 13px;
+  text-align: center;
+  margin: 0 0 4px;
+  line-height: 1.5;
+}
+.taste-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 11px;
+  align-items: stretch;
+}
+.taste-gallery-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 152px;
+  padding: 15px 7px 12px;
+  gap: 6px;
+  background: linear-gradient(150deg, #fff 65%, #f0f6ff);
+  border: 1px solid #fff;
+  border-radius: 13px;
+  box-shadow: 0 4px 11px #40618b16;
+  color: #305f92;
+  transition: border-color 150ms ease, transform 150ms ease;
+}
+.taste-gallery-tile:hover,
+.taste-gallery-tile:focus-visible { border-color: #6896c3; }
+.taste-gallery-tile:active { transform: scale(.97); }
+.taste-gallery-tile.is-mine { border: 2px solid #396da1; }
+.taste-gallery-tile img {
+  width: min(100%, 108px);
+  height: 108px;
+  flex-shrink: 0;
+}
+.taste-gallery-tile strong {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: center;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.taste-gallery-tag {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #dceafe;
+  color: #294d75;
+  font-size: 10px;
+  font-weight: 700;
+}
+.taste-gallery-detail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  padding-top: 16px;
+}
+.taste-gallery-detail .button { max-width: 329px; }
+.taste-gallery-my-label {
+  color: #294d75;
+  font-size: 13px;
+  font-weight: 700;
 }
 
 @media (max-height: 740px) and (max-width: 499px) {
-  .taste-result { padding-top: 28px; }
-  .screen .taste-result .taste-result-heading { margin-bottom: 28px; }
-  .taste-card { min-height: 355px; padding-block: 24px; }
-  .taste-card-illustration { width: 132px; height: 132px; margin-block: 18px; }
-  .taste-card-summary + .taste-card-logo { margin-top: 22px; }
-  .taste-result-actions { padding-top: 28px; }
+  .taste-result { padding-top: 12px; }
+  .screen .taste-result .taste-result-heading { margin-bottom: 22px; }
+  .taste-card { min-height: 340px; padding-block: 24px; }
+  .taste-card-illustration { width: 152px; height: 152px; margin-block: 10px; }
+  .taste-card-summary + .taste-card-logo { margin-top: 17px; }
+  .taste-result-actions { padding-top: 20px; }
 }
-
-/* Respect reduced motion by removing easing, while preserving direct user control. */
 @media (prefers-reduced-motion: reduce) {
   .taste-card-scene .taste-card,
   .taste-card-scene[data-tilting="true"] .taste-card,
-  .taste-card-foil, .taste-card-glare {
+  .taste-card-foil, .taste-card-glare, .taste-gallery-tile {
     transition: none;
+    transform: none;
   }
 }

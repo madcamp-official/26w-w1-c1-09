@@ -149,6 +149,11 @@ export interface TasteProfile {
   badgeText: string;
 }
 
+export interface TasteStartResponse {
+  profile: TasteProfile;
+  cards: TasteCardsResponse | null;
+}
+
 const base = (
   import.meta.env.VITE_API_BASE_URL ||
   (import.meta.env.DEV ? "" : "https://picknic-api.madcamp-kaist.org")
@@ -267,6 +272,8 @@ export const api = {
       menuName: menuName || null,
       groupSearch,
     }),
+  tasteStart: (userKey: string) =>
+    request<TasteStartResponse>("/taste/start?userKey=" + encodeURIComponent(userKey)),
   tasteCards: (userKey?: string) =>
     request<TasteCardsResponse>(
       "/taste/cards" + (userKey ? "?userKey=" + encodeURIComponent(userKey) : ""),

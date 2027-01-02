@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import type { MenuCard, Swipe, TasteProfile } from "./api";
 import { getUserKey } from "./storage";
-import { Button, MenuImage, closeIcon } from "./components";
-import { TasteResult } from "./TasteResult";
+import { Button, MenuImage, closeIcon, preloadMenuImages } from "./components";
+import { TasteResult, TasteGallery } from "./TasteResult";
+import { loadTasteStart, invalidateTasteStart } from "./tasteStart";
+import { preloadTasteIllustration } from "./tasteCatalog";
 import dislikeIcon from "./assets/dislike.svg";
 import likeIcon from "./assets/like.svg";
 import dislikeActive from "./assets/dislike-active.svg";
@@ -11,6 +13,7 @@ import likeActive from "./assets/like-active.svg";
 
 export function TasteTest({ onClose }: { onClose: () => void }) {
   const [view, setView] = useState<"loading" | "swipe" | "result">("loading");
+  const [galleryOpen, setGalleryOpen] = useState(false);
   const [cards, setCards] = useState<MenuCard[]>([]);
   const [index, setIndex] = useState(0);
   const [responses, setResponses] = useState<Swipe[]>([]);
@@ -22,17 +25,24 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
   const pointer = useRef<number | null>(null);
   const lock = useRef(false);
 
+  function applyCards(nextCards: MenuCard[]) {
+    if (!nextCards.length) throw new Error("지금은 평가할 음식 카드를 불러오지 못했어요.");
+    preloadMenuImages(nextCards.slice(0, 2));
+    setCards(nextCards);
+    setIndex(0);
+    setResponses([]);
+    setDrag(0);
+    setSelectedVote(null);
+    setView("swipe");
+  }
+
   async function loadCards() {
     setView("loading");
     setError("");
+    invalidateTasteStart();
     try {
       const data = await api.tasteCards(getUserKey());
-      setCards(data.cards);
-      setIndex(0);
-      setResponses([]);
-      setDrag(0);
-      setSelectedVote(null);
-      setView("swipe");
+      applyCards(data.cards);
     } catch (e) {
       setError(e instanceof Error ? e.message : "카드를 불러오지 못했어요.");
       setView("result");
@@ -41,24 +51,27 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
 
   useEffect(() => {
     let active = true;
-    void (async () => {
-      try {
-        const p = await api.tasteProfile(getUserKey());
-        if (!active) return;
-        if (p.personalized) {
-          setProfile(p);
-          setView("result");
-        } else {
-          await loadCards();
-        }
-      } catch {
-        if (active) await loadCards();
+    void loadTasteStart(getUserKey()).then(data => {
+      if (!active) return;
+      setProfile(data.profile);
+      if (data.profile.personalized) {
+        preloadTasteIllustration(data.profile.tasteType);
+        setView("result");
+      } else {
+        applyCards(data.cards?.cards ?? []);
       }
-    })();
-    return () => {
-      active = false;
-    };
+    }).catch(e => {
+      if (!active) return;
+      setError(e instanceof Error ? e.message : "취향 카드를 불러오지 못했어요.");
+      setView("result");
+    });
+    return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    // Warm only the current/next cards, not all 15 images at once.
+    preloadMenuImages(cards.slice(index, index + 3));
+  }, [cards, index]);
 
   async function animateVote(liked: boolean, fromButton = false) {
     if (sending || lock.current) return;
@@ -88,6 +101,8 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
 
     try {
       const saved = await api.tasteSubmit(getUserKey(), nextResponses);
+      invalidateTasteStart();
+      preloadTasteIllustration(saved.tasteType);
       setProfile(saved);
       setView("result");
     } catch (e) {
@@ -106,12 +121,18 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
     </button>
   );
 
+  // Keeping the test state mounted lets a visitor browse without losing answers.
+  if (galleryOpen) {
+    return <TasteGallery profile={profile} onBack={() => setGalleryOpen(false)} />;
+  }
+
   if (view === "loading") {
     return (
       <>
         {backBtn}
         <h1 className="room-title">취향 카드를 준비하고 있어요</h1>
         <p className="muted small center">잠시만 기다려 주세요.</p>
+        <div className="actions"><button className="taste-gallery-link" onClick={() => setGalleryOpen(true)}>전체 취향 카드 보기</button></div>
       </>
     );
   }
@@ -203,6 +224,7 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
         <p className="swipe-hint">
           카드를 좌우로 밀어 평소 취향을 알려주세요
         </p>
+        <button className="taste-gallery-link" disabled={sending} onClick={() => setGalleryOpen(true)}>전체 취향 카드 보기</button>
         {error && (
           <p className="error" role="alert">
             {error}
@@ -218,6 +240,7 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
         profile={profile}
         onClose={onClose}
         onRetry={() => void loadCards()}
+        onGallery={() => setGalleryOpen(true)}
       />
     );
   }
@@ -236,6 +259,7 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
         <Button variant="blue-outline" onClick={() => void loadCards()}>
           15장 다시 테스트하기
         </Button>
+        <button className="taste-gallery-link" onClick={() => setGalleryOpen(true)}>전체 취향 카드 보기</button>
       </div>
     </>
   );

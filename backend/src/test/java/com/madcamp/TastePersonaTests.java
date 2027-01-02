@@ -140,6 +140,24 @@ class TastePersonaTests {
     }
 
     @Test
+    void firstTasteStartIncludesCardsAndReturningProfileSkipsDeck() {
+        String key = "stage9-start-profile";
+        var first = tasteService.getTasteStart(key);
+        assertThat(first.profile().personalized()).isFalse();
+        assertThat(first.cards()).isNotNull();
+        assertThat(first.cards().cards()).hasSize(15);
+
+        List<SwipeItem> votes = first.cards().cards().stream()
+                .map(c -> new SwipeItem(c.id(), true)).toList();
+        tasteService.submitTasteTest(new TasteSubmitRequest(key, votes));
+
+        var returning = tasteService.getTasteStart(key);
+        assertThat(returning.profile().personalized()).isTrue();
+        assertThat(returning.profile().totalSwipes()).isEqualTo(15);
+        assertThat(returning.cards()).isNull();
+    }
+
+    @Test
     void repeatedVoteForOneFoodDoesNotCountAsFiveDistinctFoods() {
         Menu menu = menuRepository.findAll().get(0);
         String key = "stage7-repeated-menu";

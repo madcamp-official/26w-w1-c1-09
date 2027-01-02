@@ -39,6 +39,7 @@ import superLikeIcon from "./assets/super-like.svg";
 import superLikeActive from "./assets/super-like-active.svg";
 import locationIcon from "./assets/33-868-imgIconCurrentLocation.svg";
 import { TasteTest } from "./TasteTest";
+import { prefetchTasteStart, invalidateTasteStart } from "./tasteStart";
 import { QrInvite } from "./QrInvite";
 import { SplitPlanView } from "./SplitPlanView";
 import "./App.css";
@@ -366,6 +367,12 @@ function App() {
     }
   }
   useEffect(() => {
+    // Start warming the single initial taste request while the home screen is idle.
+    if (stage !== "home" || busy) return;
+    const timer = window.setTimeout(prefetchTasteStart, 550);
+    return () => window.clearTimeout(timer);
+  }, [stage, busy]);
+  useEffect(() => {
     if (stage === "allergy" || stage === "location") preloadMaps();
   }, [stage]);
   useEffect(() => {
@@ -687,6 +694,8 @@ function App() {
         { menuId: card.id, liked: finalLiked, superLiked },
       ], mode === "solo" && superLiked),
     ]);
+    // Session ratings can change the user's profile, so don't reuse a stale result.
+    invalidateTasteStart();
     write(swipeKey(identity, cardRound), next);
     if (roomRef.current !== room) return;
     const answered = new Set(next.map((x) => x.menuId));

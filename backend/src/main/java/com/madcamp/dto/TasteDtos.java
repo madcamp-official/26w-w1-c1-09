@@ -16,6 +16,12 @@ public final class TasteDtos {
     ) {
     }
 
+    public record TasteStartResponse(
+            TasteProfileResponse profile,
+            TasteCardsResponse cards
+    ) {
+    }
+
     public record TasteSubmitRequest(
             String userKey,
             List<SwipeItem> responses

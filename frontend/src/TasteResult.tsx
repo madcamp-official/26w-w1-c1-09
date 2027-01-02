@@ -1,83 +1,39 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import type { TasteProfile } from "./api";
-import { Button } from "./components";
-import spicySoup from "./assets/taste/spicy-soup.png";
-import riceSoup from "./assets/taste/rice-soup.png";
-import spicyNoodles from "./assets/taste/spicy-noodles.png";
-import lightNoodles from "./assets/taste/light-noodles.png";
-import fried from "./assets/taste/fried.png";
-import meat from "./assets/taste/meat.png";
-import western from "./assets/taste/western.png";
-import japanese from "./assets/taste/japanese.png";
-import snack from "./assets/taste/snack.png";
-import spicy from "./assets/taste/spicy.png";
-import variety from "./assets/taste/variety.png";
+import { Button, closeIcon } from "./components";
+import { tasteCatalog, tasteCardInfo, tasteCardTitle } from "./tasteCatalog";
+import type { TasteCardInfo } from "./tasteCatalog";
 import logo from "./assets/taste/picknic.svg";
 import "./TasteResult.css";
-
-const icons: Record<string, string> = {
-  "얼큰한 국물파": spicySoup,
-  "든든한 국밥파": riceSoup,
-  "화끈한 면치기파": spicyNoodles,
-  "깔끔한 면치기파": lightNoodles,
-  "바삭한 튀김파": fried,
-  "든든한 고기파": meat,
-  "고소한 양식파": western,
-  "담백한 일식파": japanese,
-  "매콤달콤 분식파": snack,
-  "화끈한 매운맛파": spicy,
-  "양식 애호가": western,
-  "일식 애호가": japanese,
-  "분식 애호가": snack,
-  "취향 탐색 중": variety,
-  "다채로운 미식파": variety,
-};
 
 const clamp = (value: number, min: number, max: number) =>
   Math.max(min, Math.min(max, value));
 
-export function TasteResult({
-  profile,
-  onClose,
-  onRetry,
-}: {
-  profile: TasteProfile;
-  onClose: () => void;
-  onRetry: () => void;
-}) {
+function TasteCard({ info, summary }: { info: TasteCardInfo; summary: string }) {
   const surface = useRef<HTMLDivElement>(null);
   const touch = useRef<{ id: number; x: number; y: number } | null>(null);
-  // The backend currently calls the last type "다채로운 미식가".
-  const title = profile.tasteType === "다채로운 미식가"
-    ? "다채로운 미식파"
-    : profile.tasteType || "내 음식 취향";
-  const icon = Object.hasOwn(icons, title) ? icons[title] : undefined;
-  const summary = profile.summary?.trim() ||
-    [
-      profile.topTags?.length ? profile.topTags.join(", ") + " 스타일을 선호해요." : "",
-      profile.dislikedTags?.length ? profile.dislikedTags.join(", ") + " 계열은 덜 찾는 편이에요." : "",
-    ].filter(Boolean).join(" ");
+  const title = info.title;
   const lines = summary.split(/(?<=[.!?])\s+/u).filter(Boolean);
 
   const tilt = useCallback((x: number, y: number) => {
     const el = surface.current;
-    if (!el) return;
+    if (!el || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     const nx = clamp(x, -1, 1);
     const ny = clamp(y, -1, 1);
     el.dataset.tilting = "true";
-    el.style.setProperty("--taste-rx", (-ny * 9).toFixed(2) + "deg");
-    el.style.setProperty("--taste-ry", (nx * 19).toFixed(2) + "deg");
+    el.style.setProperty("--taste-rx", (-ny * 6).toFixed(2) + "deg");
+    el.style.setProperty("--taste-ry", (nx * 12).toFixed(2) + "deg");
     el.style.setProperty("--taste-light-x", (50 + nx * 42).toFixed(1) + "%");
     el.style.setProperty("--taste-light-y", (50 + ny * 35).toFixed(1) + "%");
-    el.style.setProperty("--taste-hue-shift", (nx * 75).toFixed(1) + "deg");
+    el.style.setProperty("--taste-hue-shift", (nx * 42).toFixed(1) + "deg");
     el.style.setProperty("--taste-shadow-x", (-nx * 11).toFixed(1) + "px");
     el.style.setProperty("--taste-shadow-y", (15 - ny * 6).toFixed(1) + "px");
   }, []);
 
   const reset = useCallback(() => {
     const el = surface.current;
-    if (!el) return;
+    if (!el || el.dataset.tilting !== "true") return;
     delete el.dataset.tilting;
     for (const name of ["rx", "ry", "light-x", "light-y", "hue-shift", "shadow-x", "shadow-y"]) {
       el.style.removeProperty("--taste-" + name);
@@ -92,8 +48,8 @@ export function TasteResult({
       if (event.pointerType !== "mouse" || touch.current) return;
       const rect = surface.current?.getBoundingClientRect();
       if (!rect || !rect.width || !rect.height) return;
-      const padX = 140;
-      const padY = 100;
+      const padX = 50;
+      const padY = 40;
       const x = event.clientX - (rect.left + rect.width / 2);
       const y = event.clientY - (rect.top + rect.height / 2);
       if (Math.abs(x) > rect.width / 2 + padX ||
@@ -137,14 +93,12 @@ export function TasteResult({
   }
 
   return (
-    <div className="taste-result">
-      <h1 className="taste-result-heading">취향 테스트 카드를 받았어요</h1>
       <div
         className="taste-card-scene"
         ref={surface}
         onPointerMove={move}
         onPointerDown={(event) => {
-          if (event.pointerType === "mouse" || !event.isPrimary) return;
+          if (event.pointerType === "mouse" || !event.isPrimary || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
           reset();
           touch.current = { id: event.pointerId, x: event.clientX, y: event.clientY };
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -158,7 +112,7 @@ export function TasteResult({
           <div className="taste-card-glare" aria-hidden="true" />
           <h2 className="taste-card-title">{title}</h2>
           <div className="taste-card-illustration">
-            {icon && <img src={icon} alt="" draggable={false} />}
+            <img src={info.image} alt="" width="768" height="768" decoding="async" draggable={false} />
           </div>
           {lines.length > 0 && (
             <p className="taste-card-summary">
@@ -168,10 +122,105 @@ export function TasteResult({
           <img className="taste-card-logo" src={logo} alt="Picknic" draggable={false} />
         </article>
       </div>
+  );
+}
+
+export function TasteResult({
+  profile,
+  onClose,
+  onRetry,
+  onGallery,
+}: {
+  profile: TasteProfile;
+  onClose: () => void;
+  onRetry: () => void;
+  onGallery: () => void;
+}) {
+  const info = tasteCardInfo(profile.tasteType);
+  const summary = profile.summary?.trim() ||
+    [
+      profile.topTags?.length ? profile.topTags.join(", ") + " 스타일을 선호해요." : "",
+      profile.dislikedTags?.length ? profile.dislikedTags.join(", ") + " 계열은 덜 찾는 편이에요." : "",
+    ].filter(Boolean).join(" ") || info.description;
+
+  return (
+    <div className="taste-result">
+      <h1 className="taste-result-heading">{info.title === "취향 탐색 중" ? "내 취향을 알아보고 있어요" : "나의 취향 카드"}</h1>
+      <TasteCard info={info} summary={summary} />
       <div className="actions taste-result-actions">
         <Button onClick={onClose}>홈으로 돌아가기</Button>
         <Button variant="blue-outline" onClick={onRetry}>테스트 다시하기</Button>
+        <button className="taste-gallery-link" onClick={onGallery}>다른 취향 카드도 보기</button>
       </div>
+    </div>
+  );
+}
+
+export function TasteGallery({
+  profile,
+  onBack,
+}: {
+  profile: TasteProfile | null;
+  onBack: () => void;
+}) {
+  const [selected, setSelected] = useState<TasteCardInfo | null>(null);
+  const header = useRef<HTMLHeadingElement>(null);
+  const lastOpened = useRef<string | null>(null);
+  const grid = useRef<HTMLDivElement>(null);
+  const myTitle = profile?.personalized ? tasteCardTitle(profile.tasteType) : null;
+
+  useEffect(() => {
+    if (selected) {
+      header.current?.focus({ preventScroll: true });
+      header.current?.scrollIntoView({ block: "start" });
+    } else if (lastOpened.current) {
+      // Restore the selected tile when returning to the gallery.
+      const title = lastOpened.current;
+      const tile = Array.from(grid.current?.querySelectorAll<HTMLButtonElement>("button") || [])
+        .find(button => button.dataset.tasteTitle === title);
+      tile?.focus({ preventScroll: true });
+      tile?.scrollIntoView({ block: "nearest" });
+      lastOpened.current = null;
+    } else {
+      header.current?.focus({ preventScroll: true });
+      header.current?.scrollIntoView({ block: "start" });
+    }
+  }, [selected]);
+
+  return (
+    <div className="taste-gallery">
+      <div className="taste-gallery-header">
+        <button className="plain taste-gallery-back" aria-label={selected ? "전체 취향 카드로 돌아가기" : "이전 화면으로 돌아가기"}
+          onClick={() => selected ? setSelected(null) : onBack()}>
+          <span aria-hidden="true">←</span>
+        </button>
+        <h1 ref={header} tabIndex={-1}>{selected ? "취향 카드 자세히 보기" : "모든 취향 카드"}</h1>
+        {selected ? <button className="plain taste-gallery-back" onClick={onBack} aria-label="갤러리 닫기">
+          <img src={closeIcon} width="20" height="20" alt="" />
+        </button> : <span aria-hidden="true" />}
+      </div>
+      {selected ? (
+        <div className="taste-gallery-detail">
+          <TasteCard info={selected} summary={selected.description} />
+          {selected.title === myTitle && <p className="taste-gallery-my-label">내 취향 카드</p>}
+          <Button variant="blue-outline" onClick={() => setSelected(null)}>전체 카드 보기</Button>
+        </div>
+      ) : (
+        <>
+          <p className="taste-gallery-intro">카드를 선택해 각 취향의 특징을 확인해 보세요.</p>
+          <div className="taste-gallery-grid" ref={grid}>
+            {tasteCatalog.map(info => (
+              <button type="button" className={"taste-gallery-tile" + (info.title === myTitle ? " is-mine" : "")}
+                data-taste-title={info.title} key={info.title}
+                onClick={() => { lastOpened.current = info.title; setSelected(info); }}>
+                {info.title === myTitle && <span className="taste-gallery-tag">내 취향</span>}
+                <img src={info.image} alt="" width="768" height="768" loading="lazy" decoding="async" draggable={false} />
+                <strong>{info.title}</strong>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 }

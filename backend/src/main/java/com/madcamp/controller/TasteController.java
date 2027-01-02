@@ -3,6 +3,7 @@ package com.madcamp.controller;
 import com.madcamp.dto.TasteDtos.TasteCardsResponse;
 import com.madcamp.dto.TasteDtos.TasteProfileResponse;
 import com.madcamp.dto.TasteDtos.TasteSubmitRequest;
+import com.madcamp.dto.TasteDtos.TasteStartResponse;
 import com.madcamp.service.TasteService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -18,6 +19,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class TasteController {
 
     private final TasteService tasteService;
+
+    @GetMapping("/start")
+    public TasteStartResponse start(@RequestParam String userKey) {
+        return tasteService.getTasteStart(userKey);
+    }
 
     @GetMapping("/cards")
     public TasteCardsResponse getCards(@RequestParam(required = false) String userKey) {

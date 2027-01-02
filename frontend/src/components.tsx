@@ -143,6 +143,23 @@ export function Placeholder({
 const localMenuAssets: Record<string, string> = {
   "떡볶이": tteokbokki, "크림파스타": pasta, "오므라이스": omelette, "삼겹살구이": pork,
 };
+function menuImageSource(menu?: MenuCard | null): string | null | undefined {
+  return localMenuAssets[menu?.name.replace(/\s/g, "") || ""] || menu?.imageUrl;
+}
+
+const warmedMenuImages = new Set<string>();
+export function preloadMenuImages(cards: readonly MenuCard[]) {
+  for (const card of cards) {
+    const source = menuImageSource(card);
+    if (!source || warmedMenuImages.has(source)) continue;
+    warmedMenuImages.add(source);
+    const image = new Image();
+    image.decoding = "async";
+    image.onerror = () => warmedMenuImages.delete(source);
+    image.src = source;
+  }
+}
+
 export function MenuImage({
   menu,
   height,
@@ -151,7 +168,7 @@ export function MenuImage({
   height?: number;
 }) {
   return (
-    <Placeholder label={menu?.name || "메뉴 사진 준비 중"} height={height} image={localMenuAssets[menu?.name.replace(/\s/g, "") || ""] || menu?.imageUrl} />
+    <Placeholder label={menu?.name || "메뉴 사진 준비 중"} height={height} image={menuImageSource(menu)} />
   );
 }
 export function Chips({

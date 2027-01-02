@@ -5,6 +5,7 @@ import com.madcamp.dto.SessionDtos.SwipeItem;
 import com.madcamp.dto.TasteDtos.TasteCardsResponse;
 import com.madcamp.dto.TasteDtos.TasteProfileResponse;
 import com.madcamp.dto.TasteDtos.TasteSubmitRequest;
+import com.madcamp.dto.TasteDtos.TasteStartResponse;
 import com.madcamp.entity.Menu;
 import com.madcamp.entity.UserTasteSwipe;
 import com.madcamp.repository.MenuRepository;
@@ -63,6 +64,14 @@ public class TasteService {
 
     private final MenuRepository menuRepository;
     private final UserTasteSwipeRepository tasteSwipeRepository;
+
+    @Transactional(readOnly = true)
+    public TasteStartResponse getTasteStart(String userKey) {
+        TasteProfileResponse profile = getProfile(userKey);
+        // Returning visitors with enough ratings only need their current result.
+        // New visitors receive the first deck in the same HTTP response.
+        return new TasteStartResponse(profile, profile.personalized() ? null : getTasteTestCards(userKey));
+    }
 
     @Transactional(readOnly = true)
     public TasteCardsResponse getTasteTestCards(String userKey) {
