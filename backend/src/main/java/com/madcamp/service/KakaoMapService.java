@@ -659,13 +659,24 @@ public class KakaoMapService {
     /**
      * 다중 참여자 LIKE 역매칭:
      * 여러 검색 키워드로 주변 식당을 모은 뒤, panel3 메뉴판에서 각 참여자의 LIKE 메뉴를
-     * 동시에 해결할 수 있는 식당을 [전원 커버 전문점 -> 전원 커버 종합(보험) -> 부분 커버] 순으로 반환합니다.
+     * 동시에 해결할 수 있는 식당을 커버 인원, 전문점 여부, 슈퍼 좋아요 충족 인원 순으로 반환합니다.
      */
     public List<RestaurantItem> searchForGroup(
             ResolvedLocation origin,
             int radiusMeters,
             String sort,
             Map<String, List<String>> likesByParticipant,
+            List<String> searchQueries
+    ) {
+        return searchForGroup(origin, radiusMeters, sort, likesByParticipant, Map.of(), searchQueries);
+    }
+
+    public List<RestaurantItem> searchForGroup(
+            ResolvedLocation origin,
+            int radiusMeters,
+            String sort,
+            Map<String, List<String>> likesByParticipant,
+            Map<String, String> superLikesByParticipant,
             List<String> searchQueries
     ) {
         if (kakaoRestApiKey.isBlank() || origin == null
@@ -684,7 +695,7 @@ public class KakaoMapService {
                 .limit(5)
                 .toList();
 
-        Map<String, KakaoKeywordDoc> mergedDocs = new LinkedHashMap<>();
+        List<List<KakaoKeywordDoc>> queryPages = new ArrayList<>();
         for (String query : distinctQueries) {
             KakaoKeywordResponse res = callKakaoKeyword(
                     query,
@@ -697,12 +708,14 @@ public class KakaoMapService {
             if (res == null || res.documents() == null) {
                 continue;
             }
-            for (KakaoKeywordDoc doc : res.documents()) {
-                String pid = safe(doc.id());
-                if (isNotBlank(pid)) {
-                    mergedDocs.putIfAbsent(pid, doc);
-                }
-            }
+            queryPages.add(res.documents().stream()
+                    .filter(doc -> doc != null && isNotBlank(safe(doc.id())))
+                    .toList());
+        }
+
+        Map<String, KakaoKeywordDoc> mergedDocs = new LinkedHashMap<>();
+        for (KakaoKeywordDoc doc : GroupRestaurantRanking.interleaveDistinct(queryPages, KakaoKeywordDoc::id)) {
+            mergedDocs.put(doc.id(), doc);
         }
 
         if (mergedDocs.isEmpty()) {
@@ -722,25 +735,9 @@ public class KakaoMapService {
                 continue;
             }
 
-            List<String> storeMenus = detail.getMenuList();
-            Map<String, String> participantMatches = new LinkedHashMap<>();
-            Set<String> matchedMenusSet = new LinkedHashSet<>();
-
-            for (Map.Entry<String, List<String>> pEntry : likesByParticipant.entrySet()) {
-                String participantLabel = pEntry.getKey();
-                List<String> likedMenus = pEntry.getValue();
-                if (likedMenus == null || likedMenus.isEmpty()) {
-                    continue;
-                }
-                for (String likedMenu : likedMenus) {
-                    List<String> hits = findMatchedMenus(storeMenus, likedMenu);
-                    if (!hits.isEmpty()) {
-                        participantMatches.put(participantLabel, hits.get(0));
-                        matchedMenusSet.add(hits.get(0));
-                        break;
-                    }
-                }
-            }
+            GroupMenuMatches matches = matchGroupMenus(detail.getMenuList(), likesByParticipant, superLikesByParticipant);
+            Map<String, String> participantMatches = matches.participantMatches();
+            Set<String> matchedMenusSet = new LinkedHashSet<>(participantMatches.values());
 
             int covered = participantMatches.size();
             if (covered == 0) {
@@ -766,27 +763,48 @@ public class KakaoMapService {
                     covered,
                     totalParticipants,
                     generalist,
-                    participantMatches
+                    participantMatches,
+                    matches.superLikeMatches().size(),
+                    superLikesByParticipant.size(),
+                    matches.superLikeMatches()
             ));
         }
 
         Comparator<RestaurantItem> baseComparator = buildComparator(normalizedSort);
-        candidates.sort((a, b) -> {
-            // 1) 커버 인원 많은 순 (전원 커버 최우선)
-            int covCmp = Integer.compare(b.coveredCount(), a.coveredCount());
-            if (covCmp != 0) {
-                return covCmp;
-            }
-            // 2) 같은 커버 인원이면 전문점 우선 (종합식당/보험은 뒤로)
-            int genCmp = Boolean.compare(a.generalist(), b.generalist());
-            if (genCmp != 0) {
-                return genCmp;
-            }
-            // 3) 베이지안 평점 & 거리순
-            return baseComparator.compare(a, b);
-        });
+        candidates.sort(GroupRestaurantRanking.comparator(baseComparator));
 
         return candidates.size() > MAX_RESULTS ? candidates.subList(0, MAX_RESULTS) : candidates;
+    }
+
+    record GroupMenuMatches(Map<String, String> participantMatches, Map<String, String> superLikeMatches) {
+    }
+
+    static GroupMenuMatches matchGroupMenus(List<String> storeMenus,
+                                           Map<String, List<String>> likesByParticipant,
+                                           Map<String, String> superLikesByParticipant) {
+        Map<String, String> participantMatches = new LinkedHashMap<>();
+        Map<String, String> superLikeMatches = new LinkedHashMap<>();
+        for (Map.Entry<String, List<String>> entry : likesByParticipant.entrySet()) {
+            String label = entry.getKey();
+            String superMenu = superLikesByParticipant.get(label);
+            if (superMenu != null) {
+                List<String> hits = findMatchedMenus(storeMenus, superMenu);
+                if (!hits.isEmpty()) {
+                    participantMatches.put(label, hits.get(0));
+                    superLikeMatches.put(label, hits.get(0));
+                    continue;
+                }
+            }
+            if (entry.getValue() == null) continue;
+            for (String likedMenu : entry.getValue()) {
+                List<String> hits = findMatchedMenus(storeMenus, likedMenu);
+                if (!hits.isEmpty()) {
+                    participantMatches.put(label, hits.get(0));
+                    break;
+                }
+            }
+        }
+        return new GroupMenuMatches(participantMatches, superLikeMatches);
     }
 
     /**

@@ -96,6 +96,9 @@ export interface Restaurant {
   totalParticipants?: number;
   generalist?: boolean;
   participantMatches?: Record<string, string>;
+  superLikeCoveredCount?: number;
+  superLikeTotal?: number;
+  superLikeMatches?: Record<string, string>;
 }
 export interface RestaurantResponse {
   sessionId: string;

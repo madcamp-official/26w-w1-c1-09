@@ -48,8 +48,23 @@ public final class RestaurantDtos {
             int coveredCount,
             int totalParticipants,
             boolean generalist,
-            Map<String, String> participantMatches
+            Map<String, String> participantMatches,
+            int superLikeCoveredCount,
+            int superLikeTotal,
+            Map<String, String> superLikeMatches
     ) {
+        public RestaurantItem(
+                String id, String name, String category, String address, String roadAddress,
+                String phone, Integer distanceMeters, double lat, double lng, String placeUrl,
+                Double rating, Integer reviewCount, boolean menuVerified, List<String> matchedMenus,
+                int coveredCount, int totalParticipants, boolean generalist,
+                Map<String, String> participantMatches
+        ) {
+            this(id, name, category, address, roadAddress, phone, distanceMeters, lat, lng,
+                    placeUrl, rating, reviewCount, menuVerified, matchedMenus, coveredCount,
+                    totalParticipants, generalist, participantMatches, 0, 0, Map.of());
+        }
+
         public RestaurantItem(
                 String id,
                 String name,

@@ -32,6 +32,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -375,15 +377,20 @@ public class SessionService {
         String effectiveMatchType = "VENUE_COMPROMISE".equals(session.getMatchType())
                 ? "VENUE_COMPROMISE"
                 : outcome.matchType;
-        String effectiveReason = ("VENUE_COMPROMISE".equals(effectiveMatchType) && !"VENUE_COMPROMISE".equals(outcome.matchType))
-                ? "참여자 각자가 선택한 메뉴를 함께 즐길 수 있는 주변 전문 식당을 찾았습니다."
+        boolean savedVenue = "VENUE_COMPROMISE".equals(session.getMatchType());
+        String effectiveReason = savedVenue && session.getRecommendationReason() != null
+                ? session.getRecommendationReason()
                 : outcome.reason;
+        String effectiveKeyword = savedVenue && session.getFinalSearchKeyword() != null
+                ? session.getFinalSearchKeyword() : outcome.searchKeyword;
+        String effectiveVenue = savedVenue && session.getRecommendedVenueType() != null
+                ? session.getRecommendedVenueType() : outcome.recommendedVenueType;
         return new ResultResponse(
                 sessionId,
                 effectiveMatchType,
                 effectiveReason,
-                outcome.searchKeyword,
-                outcome.recommendedVenueType,
+                effectiveKeyword,
+                effectiveVenue,
                 outcome.matchedMenuNames,
                 outcome.totalParticipants,
                 outcome.respondedParticipants,
@@ -398,71 +405,56 @@ public class SessionService {
     private void advanceAfterRound(GroupSession session) {
         String sessionId = session.getSessionId();
         int finishedRound = session.getCurrentRound();
-        int participantCount = participantRepository.findBySessionId(sessionId).size();
-
-        // 1라운드(5장) 후: 2인 이상일 때 만장일치 또는 실제 주변 '전원 커버 전문점' 확보 시 즉시 종료
-        // (종합식당/보험만 잡히면 종료하지 않고 2라운드로 진행)
-        if (finishedRound == 1) {
-            if (participantCount >= 2) {
-                EvaluationOutcome midOutcome = evaluateSession(sessionId);
-                if ("UNANIMOUS".equals(midOutcome.matchType)) {
-                    finalizeSession(session, midOutcome);
-                    return;
-                }
-                List<RestaurantItem> earlyMatches = findRealGroupRestaurants(session, 3, false);
-                if (hasSpecialistFullCoverage(earlyMatches, participantCount)) {
-                    finalizeSession(session, upgradeOutcomeToRealVenueMatch(midOutcome, earlyMatches.get(0)));
-                    return;
-                }
-            }
-            if (generateAndSaveRoundCards(sessionId, 2) > 0) {
-                session.startRound(2);
-                groupSessionRepository.save(session);
-                return;
-            }
-            finalizeSession(session);
+        EvaluationOutcome outcome = evaluateSession(sessionId);
+        boolean finalRound = finishedRound >= MAX_ROUNDS;
+        Optional<EvaluationOutcome> realVenue = tryGroupVenueOutcome(session, outcome, finalRound);
+        if (realVenue.isPresent()) {
+            finalizeSession(session, realVenue.get());
             return;
         }
 
-        // 2라운드(10장) 후: 만장일치 또는 '전원 커버 전문점' 확보 시 즉시 종료, 없으면 3라운드 진행
-        if (finishedRound == 2 && MAX_ROUNDS >= 3) {
-            EvaluationOutcome midOutcome = evaluateSession(sessionId);
-            if ("UNANIMOUS".equals(midOutcome.matchType)) {
-                finalizeSession(session, midOutcome);
-                return;
-            }
-            if (participantCount >= 2) {
-                List<RestaurantItem> midMatches = findRealGroupRestaurants(session, 3, false);
-                if (hasSpecialistFullCoverage(midMatches, participantCount)) {
-                    finalizeSession(session, upgradeOutcomeToRealVenueMatch(midOutcome, midMatches.get(0)));
-                    return;
-                }
-            } else if (midOutcome.canFinishEarly) {
-                finalizeSession(session, midOutcome);
-                return;
-            }
-            if (generateAndSaveRoundCards(sessionId, 3) > 0) {
-                session.startRound(3);
-                groupSessionRepository.save(session);
-                return;
-            }
-            finalizeSession(session, midOutcome);
+        // B안(각자의 메뉴를 판매하는 식당)을 확인한 다음 A안(만장일치 메뉴)을 사용한다.
+        if (finalRound || (outcome.totalParticipants >= 2 && "UNANIMOUS".equals(outcome.matchType))
+                || (outcome.totalParticipants == 1 && finishedRound >= 2 && outcome.canFinishEarly)) {
+            finalizeSession(session, outcome);
+            return;
+        }
+        if (generateAndSaveRoundCards(sessionId, finishedRound + 1) > 0) {
+            session.startRound(finishedRound + 1);
+            groupSessionRepository.save(session);
             return;
         }
 
-        // 3라운드(15장) 후 종료: 전문점 우선, 없으면 종합식당(보험)까지 허용해 전원 커버 확인
-        EvaluationOutcome finalOutcome = evaluateSession(sessionId);
-        if (participantCount >= 2 && !"UNANIMOUS".equals(finalOutcome.matchType)) {
-            List<RestaurantItem> finalMatches = findRealGroupRestaurants(session, 5, true);
-            if (hasAnyFullCoverage(finalMatches, participantCount)) {
-                finalOutcome = upgradeOutcomeToRealVenueMatch(finalOutcome, finalMatches.get(0));
-            }
-        }
-        finalizeSession(session, finalOutcome);
+        // 카드가 소진되었으면 마지막 라운드와 동일한 조건으로 한 번만 탐색한다.
+        finalizeSession(session, tryGroupVenueOutcome(session, outcome, true).orElse(outcome));
     }
 
     private void finalizeSession(GroupSession session) {
-        finalizeSession(session, evaluateSession(session.getSessionId()));
+        EvaluationOutcome outcome = evaluateSession(session.getSessionId());
+        finalizeSession(session, tryGroupVenueOutcome(session, outcome, true).orElse(outcome));
+    }
+
+    private Optional<EvaluationOutcome> tryGroupVenueOutcome(GroupSession session,
+                                                             EvaluationOutcome outcome,
+                                                             boolean finalRound) {
+        if (outcome.totalParticipants < 2 || !kakaoMapService.isApiConfigured()) {
+            return Optional.empty();
+        }
+        GroupLikeContext ctx = buildGroupLikeContext(session.getSessionId(), finalRound ? 5 : 3, finalRound);
+        int unanimousSuperLikes = -1;
+        if ("UNANIMOUS".equals(outcome.matchType) && outcome.recommendedMenu != null) {
+            unanimousSuperLikes = (int) ctx.superLikesByParticipant().values().stream()
+                    .filter(name -> name.equals(outcome.recommendedMenu.getName()))
+                    .count();
+            // 이미 모든 슈퍼 좋아요까지 충족하는 만장일치 메뉴가 있으면 불필요한 API 호출 생략.
+            if (unanimousSuperLikes == ctx.superLikesByParticipant().size()) {
+                return Optional.empty();
+            }
+        }
+        List<RestaurantItem> ranked = findRealGroupRestaurants(session, ctx);
+        return GroupRestaurantRanking.bestForRound(ranked, outcome.totalParticipants,
+                        finalRound, unanimousSuperLikes)
+                .map(best -> upgradeOutcomeToRealVenueMatch(outcome, best));
     }
 
     private void finalizeSession(GroupSession session, EvaluationOutcome outcome) {
@@ -495,15 +487,16 @@ public class SessionService {
                     ? request.sort().trim().toLowerCase()
                     : "accuracy";
 
-            GroupLikeContext ctx = buildGroupLikeContext(sessionId, true);
+            GroupLikeContext ctx = buildGroupLikeContext(sessionId, 5, true);
             if (origin != null && ctx.likesByParticipant().size() >= 2 && !ctx.searchQueries().isEmpty()) {
                 List<RestaurantItem> groupRestaurants = kakaoMapService.searchForGroup(
-                        origin, radius, sort, ctx.likesByParticipant(), ctx.searchQueries()
+                        origin, radius, sort, ctx.likesByParticipant(), ctx.superLikesByParticipant(), ctx.searchQueries()
                 );
                 if (!groupRestaurants.isEmpty()) {
-                    String label = (result.matchedMenuNames() != null && !result.matchedMenuNames().isEmpty())
-                            ? String.join(" · ", result.matchedMenuNames())
-                            : "그룹 맞춤 식당";
+                    List<String> actualMenus = groupRestaurants.get(0).matchedMenus();
+                    String label = actualMenus.isEmpty()
+                            ? "그룹 맞춤 식당"
+                            : String.join(" · ", actualMenus);
                     return new RestaurantSearchResponse(
                             sessionId,
                             label,
@@ -586,33 +579,25 @@ public class SessionService {
         return null;
     }
 
-    private record GroupLikeContext(Map<String, List<String>> likesByParticipant, List<String> searchQueries) {
+    private record GroupLikeContext(Map<String, List<String>> likesByParticipant,
+                                    Map<String, String> superLikesByParticipant,
+                                    List<String> searchQueries) {
     }
 
-    private List<RestaurantItem> findRealGroupRestaurants(
-            GroupSession session,
-            int maxQueries,
-            boolean includeGeneralistFallback
-    ) {
-        if (!kakaoMapService.isApiConfigured()) {
+    private List<RestaurantItem> findRealGroupRestaurants(GroupSession session, GroupLikeContext ctx) {
+        if (!kakaoMapService.isApiConfigured() || ctx.likesByParticipant().size() < 2
+                || ctx.searchQueries().isEmpty()
+                || ctx.likesByParticipant().values().stream().anyMatch(List::isEmpty)) {
             return List.of();
         }
         try {
             ResolvedLocation origin = resolveOriginForSearch(session, null);
-            if (origin == null) {
-                return List.of();
-            }
-            GroupLikeContext ctx = buildGroupLikeContext(session.getSessionId(), includeGeneralistFallback);
-            if (ctx.likesByParticipant().size() < 2 || ctx.searchQueries().isEmpty()) {
-                return List.of();
-            }
+            if (origin == null) return List.of();
             int radius = (session.getRadiusMeters() != null && session.getRadiusMeters() > 0)
                     ? session.getRadiusMeters()
                     : 1000;
-            List<String> queries = ctx.searchQueries().size() > maxQueries
-                    ? ctx.searchQueries().subList(0, maxQueries)
-                    : ctx.searchQueries();
-            return kakaoMapService.searchForGroup(origin, radius, "accuracy", ctx.likesByParticipant(), queries);
+            return kakaoMapService.searchForGroup(origin, radius, "accuracy", ctx.likesByParticipant(),
+                    ctx.superLikesByParticipant(), ctx.searchQueries());
         } catch (Exception ignored) {
             return List.of();
         }
@@ -640,7 +625,7 @@ public class SessionService {
         return null;
     }
 
-    private GroupLikeContext buildGroupLikeContext(String sessionId, boolean includeGeneralistFallback) {
+    private GroupLikeContext buildGroupLikeContext(String sessionId, int budget, boolean includeGeneralistFallback) {
         List<SessionParticipant> participants = participantRepository.findBySessionId(sessionId);
         List<SwipeResponse> swipes = swipeResponseRepository.findBySessionId(sessionId);
         Map<Long, Menu> allMenuMap = menuRepository.findAll().stream()
@@ -650,79 +635,51 @@ public class SessionService {
                 .collect(Collectors.groupingBy(SwipeResponse::getParticipantId));
 
         Map<String, List<String>> likesByParticipant = new LinkedHashMap<>();
+        Map<String, String> superLikesByParticipant = new LinkedHashMap<>();
+        Map<String, Integer> superKeywordCounts = new LinkedHashMap<>();
         List<List<String>> perParticipantKeywords = new ArrayList<>();
         Set<String> usedLabels = new HashSet<>();
 
         for (SessionParticipant p : participants) {
+            String baseLabel = (p.getNickname() != null && !p.getNickname().isBlank())
+                    ? p.getNickname().trim() : p.getParticipantId();
+            String label = baseLabel;
+            int suffix = 2;
+            while (!usedLabels.add(label)) {
+                label = baseLabel + " (" + suffix++ + ")";
+            }
             List<SwipeResponse> pSwipes = byParticipant.getOrDefault(p.getParticipantId(), List.of());
             List<String> likedNames = new ArrayList<>();
             List<String> likedKeywords = new ArrayList<>();
             for (SwipeResponse r : pSwipes) {
-                if (!r.isLiked()) {
-                    continue;
-                }
+                if (!r.isLiked()) continue;
                 Menu m = allMenuMap.get(r.getMenuId());
-                if (m == null) {
-                    continue;
-                }
-                if (!likedNames.contains(m.getName())) {
-                    likedNames.add(m.getName());
-                }
+                if (m == null) continue;
+
+                if (!likedNames.contains(m.getName())) likedNames.add(m.getName());
                 String kw = (m.getSearchKeyword() != null && !m.getSearchKeyword().isBlank())
-                        ? m.getSearchKeyword().trim()
-                        : m.getName();
-                if (!likedKeywords.contains(kw)) {
-                    likedKeywords.add(kw);
+                        ? m.getSearchKeyword().trim() : m.getName();
+                if (!likedKeywords.contains(kw)) likedKeywords.add(kw);
+                if (r.isSuperLiked()) {
+                    superLikesByParticipant.put(label, m.getName());
+                    superKeywordCounts.merge(kw, 1, Integer::sum);
                 }
             }
-            {
-                String baseLabel = (p.getNickname() != null && !p.getNickname().isBlank())
-                        ? p.getNickname().trim()
-                        : p.getParticipantId();
-                String label = baseLabel;
-                int suffix = 2;
-                while (!usedLabels.add(label)) {
-                    label = baseLabel + " (" + suffix++ + ")";
-                }
-                likesByParticipant.put(label, likedNames);
-                if (!likedKeywords.isEmpty()) {
-                    perParticipantKeywords.add(likedKeywords);
-                }
-            }
+            // 전부 싫어요를 누른 참여자도 분모에 포함한다.
+            likesByParticipant.put(label, likedNames);
+            if (!likedKeywords.isEmpty()) perParticipantKeywords.add(likedKeywords);
         }
 
-        // 검색 키워드 구성: 1) 비종합 공통 업종 -> 2) 참여자별 선호 키워드 라운드로빈 -> 3) 종합분식(보험 허용 시)
-        LinkedHashSet<String> queries = new LinkedHashSet<>();
         VenueMatch common = findCommonVenueType(byParticipant, allMenuMap);
-        if (common != null && common.searchKeyword != null && !common.searchKeyword.isBlank()) {
-            boolean isGenVenue = "종합분식".equals(common.venueType) || "분식".equals(common.venueType);
-            if (!isGenVenue) {
-                queries.add(common.searchKeyword.trim());
-            }
+        String commonSpecialist = null;
+        if (common != null && common.matchedParticipants == participants.size()
+                && !"종합분식".equals(common.venueType) && !"분식".equals(common.venueType)) {
+            commonSpecialist = common.searchKeyword;
         }
+        List<String> queries = GroupRestaurantRanking.planQueries(commonSpecialist, superKeywordCounts,
+                perParticipantKeywords, budget, includeGeneralistFallback);
 
-        int maxDepth = perParticipantKeywords.stream().mapToInt(List::size).max().orElse(0);
-        for (int i = 0; i < maxDepth; i++) {
-            for (List<String> kws : perParticipantKeywords) {
-                if (i < kws.size()) {
-                    queries.add(kws.get(i));
-                }
-            }
-        }
-
-        if (includeGeneralistFallback) {
-            queries.add("분식");
-        }
-
-        return new GroupLikeContext(likesByParticipant, new ArrayList<>(queries));
-    }
-
-    private boolean hasSpecialistFullCoverage(List<RestaurantItem> items, int participantCount) {
-        return items.stream().anyMatch(item -> item.coveredCount() >= participantCount && !item.generalist());
-    }
-
-    private boolean hasAnyFullCoverage(List<RestaurantItem> items, int participantCount) {
-        return items.stream().anyMatch(item -> item.coveredCount() >= participantCount);
+        return new GroupLikeContext(likesByParticipant, superLikesByParticipant, queries);
     }
 
     private EvaluationOutcome upgradeOutcomeToRealVenueMatch(EvaluationOutcome base, RestaurantItem best) {
@@ -731,6 +688,9 @@ public class SessionService {
                 : base.matchedMenuNames;
         String kind = best.generalist() ? "함께 즐길 수 있는 식당" : "모두의 메뉴를 함께 파는 전문 식당";
         String reason = "참여자 전원(" + best.coveredCount() + "명)이 원하는 메뉴를 한 곳에서 해결할 수 있는 " + kind + "('" + best.name() + "' 등)을 찾았습니다.";
+        if (best.superLikeTotal() > 0) {
+            reason += " 슈퍼 좋아요 " + best.superLikeCoveredCount() + "/" + best.superLikeTotal() + "명 충족.";
+        }
         return new EvaluationOutcome(
                 "VENUE_COMPROMISE",
                 reason,
@@ -1022,7 +982,7 @@ public class SessionService {
         return norm;
     }
 
-    // 2~3라운드: 하이브리드 점수(S_base + S_now + S_past + S_time)로 미출제 메뉴 중 상위 5장 추출
+    // 다음 라운드: 미충족 참여자 우선 탐색 + 기존 그룹 하이브리드 추천.
     private List<SelectedCard> selectAdaptiveCards(String sessionId, List<Menu> candidates, int round) {
         List<SwipeResponse> responses = swipeResponseRepository.findBySessionId(sessionId);
         List<SessionParticipant> participants = participantRepository.findBySessionId(sessionId);
@@ -1031,8 +991,10 @@ public class SessionService {
 
         Map<String, Double> nowNorm = normalizeNowScores(computeFeatureScores(responses, allMenuMap));
         List<String> userKeys = participants.stream().map(SessionParticipant::getUserKey).toList();
-        TasteService.GroupPastProfile past = tasteService.buildGroupPastProfile(userKeys, allMenuMap);
+        Map<String, TasteService.UserPastProfile> individualPast = tasteService.buildIndividualPastProfiles(userKeys, allMenuMap);
+        TasteService.GroupPastProfile past = TasteService.combinePastProfiles(individualPast);
         Map<Long, long[]> globalFeedback = tasteService.loadGlobalFeedbackMap();
+        LocalTime nowKst = LocalTime.now(ZoneId.of("Asia/Seoul"));
 
         int responderCount = Math.max(1, (int) responses.stream()
                 .map(SwipeResponse::getParticipantId).distinct().count());
@@ -1040,21 +1002,83 @@ public class SessionService {
 
         List<Menu> pool = new ArrayList<>(candidates);
         Collections.shuffle(pool);
+        int cardLimit = Math.min(CARDS_PER_ROUND, pool.size());
+
+        Map<String, List<SwipeResponse>> byParticipant = responses.stream()
+                .collect(Collectors.groupingBy(SwipeResponse::getParticipantId));
+
+        // 미응답은 싫어요가 아니다. 슈퍼 좋아요를 포함하여 한 번이라도 좋아요가
+        // 있으면 탐색 우선 대상에서 제외한다. 공용 카드와 알레르기 필터는 유지한다.
+        List<SessionParticipant> uncovered = participants.stream()
+                .filter(p -> AdaptiveCardPlanner.needsExploration(byParticipant
+                        .getOrDefault(p.getParticipantId(), List.of()).stream()
+                        .map(SwipeResponse::isLiked).toList()))
+                .sorted(Comparator.comparing(SessionParticipant::getJoinedAt)
+                        .thenComparing(SessionParticipant::getParticipantId))
+                .toList();
+        int quota = AdaptiveCardPlanner.explorationQuota(uncovered.size(), participants.size(), cardLimit);
+        List<SessionParticipant> targetOrder = AdaptiveCardPlanner.targetOrder(uncovered, round, quota);
+
+        Map<Long, Set<String>> featuresByMenu = new HashMap<>();
+        Map<Long, Double> groupScores = new HashMap<>();
+        for (Menu m : pool) {
+            featuresByMenu.put(m.getId(), extractFeatures(m));
+            groupScores.put(m.getId(), tasteService.scoreMenu(
+                    m, past.avgPastSwipes(), currentSwipesPerUser, nowNorm, past.featureScores(), nowKst, globalFeedback));
+        }
+
+        // 그룹 평균에 묻혔던 개인의 누적 취향을 가져오고, 이미 거부한 메뉴와
+        // 비슷한 카드는 낮게 평가하되 알레르기와 달리 절대 제외하지 않는다.
+        Map<String, Map<Long, Double>> personalScores = new HashMap<>();
+        Map<Long, Double> uncoveredSums = new HashMap<>();
+        for (SessionParticipant p : uncovered) {
+            List<SwipeResponse> swipes = byParticipant.getOrDefault(p.getParticipantId(), List.of());
+            String userKey = p.getUserKey();
+            TasteService.UserPastProfile profile = userKey == null ? null : individualPast.get(userKey.trim());
+            int effectivePast = profile == null ? 0 : profile.effectiveSwipes();
+            Map<String, Double> pastScores = profile == null ? Map.of() : profile.featureScores();
+            Map<String, Double> current = normalizeNowScores(computeFeatureScores(swipes, allMenuMap));
+            List<Set<String>> rejectedFeatures = swipes.stream()
+                    .filter(r -> !r.isLiked())
+                    .map(r -> allMenuMap.get(r.getMenuId()))
+                    .filter(m -> m != null)
+                    .map(this::extractFeatures)
+                    .toList();
+
+            Map<Long, Double> scores = new HashMap<>();
+            for (Menu m : pool) {
+                double hybrid = tasteService.scoreMenu(m, effectivePast, swipes.size(), current, pastScores,
+                        nowKst, globalFeedback);
+                double novelty = AdaptiveCardPlanner.novelty(featuresByMenu.get(m.getId()), rejectedFeatures);
+                double score = AdaptiveCardPlanner.individualScore(hybrid, novelty);
+                scores.put(m.getId(), score);
+                uncoveredSums.merge(m.getId(), score, Double::sum);
+            }
+            personalScores.put(p.getParticipantId(), scores);
+        }
 
         List<SelectedCard> picked = new ArrayList<>();
         Set<Long> usedIds = new HashSet<>();
         Map<String, Integer> pickedCategoryCount = new HashMap<>();
         Map<String, Integer> pickedCarbCount = new HashMap<>();
+        List<Set<String>> pickedFeatures = new ArrayList<>();
 
-        while (picked.size() < CARDS_PER_ROUND && usedIds.size() < pool.size()) {
+        while (picked.size() < cardLimit) {
+            SessionParticipant target = picked.size() < targetOrder.size()
+                    ? targetOrder.get(picked.size()) : null;
             Menu best = null;
             double bestScore = Double.NEGATIVE_INFINITY;
 
             for (Menu m : pool) {
                 if (usedIds.contains(m.getId())) continue;
-                double score = tasteService.scoreMenu(
-                        m, past.avgPastSwipes(), currentSwipesPerUser, nowNorm, past.featureScores(), null, globalFeedback
-                );
+                double score = groupScores.get(m.getId());
+                if (target != null) {
+                    double individual = personalScores.get(target.getParticipantId()).get(m.getId());
+                    double average = uncoveredSums.get(m.getId()) / uncovered.size();
+                    score = AdaptiveCardPlanner.targetedScore(individual, average, score);
+                    // 같은 라운드에서 사실상 유사한 메뉴만 반복하지 않도록 약한 감점.
+                    score -= 0.12 * (1.0 - AdaptiveCardPlanner.novelty(featuresByMenu.get(m.getId()), pickedFeatures));
+                }
                 int sameCat = pickedCategoryCount.getOrDefault(m.getCategory(), 0);
                 int sameCarb = (m.getCarbType() == null || "기타".equals(m.getCarbType()))
                         ? 0 : pickedCarbCount.getOrDefault(m.getCarbType(), 0);
@@ -1069,16 +1093,17 @@ public class SessionService {
 
             if (best == null) break;
             usedIds.add(best.getId());
+            pickedFeatures.add(featuresByMenu.get(best.getId()));
             pickedCategoryCount.merge(best.getCategory(), 1, Integer::sum);
             if (best.getCarbType() != null && !"기타".equals(best.getCarbType())) {
                 pickedCarbCount.merge(best.getCarbType(), 1, Integer::sum);
             }
-            String reason = (past.avgPastSwipes() >= TasteService.PERSONALIZED_MIN_SWIPES)
+            String reason = target != null ? "아직 선택하지 못한 취향 맞춤 탐색"
+                    : (past.avgPastSwipes() >= TasteService.PERSONALIZED_MIN_SWIPES)
                     ? "이전·현재 취향 통합 추천"
                     : ((round == 2) ? "1라운드 취향 반영 추천" : "누적 취향 기반 결선 추천");
             picked.add(new SelectedCard(best, reason));
         }
-
         return picked;
     }
 
@@ -1215,11 +1240,11 @@ public class SessionService {
             VenueMatch venueMatch = findCommonVenueType(byParticipant, allMenuMap);
             if (venueMatch != null) {
                 String joinedMenus = String.join(", ", venueMatch.matchedMenuNames);
-                String scope = (venueMatch.matchedParticipants == venueMatch.totalLikedParticipants)
+                String scope = (venueMatch.matchedParticipants == totalParticipants)
                         ? "각자 선택한 메뉴(" + joinedMenus + ")"
-                        : "참여자 " + venueMatch.totalLikedParticipants + "명 중 " + venueMatch.matchedParticipants
+                        : "참여자 " + totalParticipants + "명 중 " + venueMatch.matchedParticipants
                                 + "명이 선택한 메뉴(" + joinedMenus + ")";
-                String reason = scope + "를 함께 즐길 수 있는 '" + venueMatch.venueType + "' 식당을 추천합니다.";
+                String reason = scope + "의 판매 가능성이 있는 '" + venueMatch.venueType + "' 식당 후보를 추천합니다.";
                 return new EvaluationOutcome(
                         "VENUE_COMPROMISE",
                         reason,

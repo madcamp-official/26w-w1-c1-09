@@ -7,12 +7,14 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.web.server.ResponseStatusException;
 import java.util.List;
+import java.util.HashSet;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(properties = {
         "spring.datasource.url=jdbc:h2:mem:picknic-flow;DB_CLOSE_DELAY=-1",
-        "spring.jpa.hibernate.ddl-auto=create-drop"
+        "spring.jpa.hibernate.ddl-auto=create-drop",
+        "kakao.rest-api-key="
 })
 class SessionFlowTests {
     @Autowired SessionService sessions;
@@ -58,5 +60,61 @@ class SessionFlowTests {
         assertEquals("DONE", sessions.finish(id, auth).status());
         assertEquals("UNANIMOUS", sessions.getResult(id).matchType());
         assertTrue(sessions.approve(id, auth).searchApproved());
+    }
+
+    @Test
+    void nextRoundTargetsAllDislikeParticipantUntilTheyFindOneLikedMenu() {
+        String id = sessions.createSession().sessionId();
+        var host = sessions.joinSession(id, new JoinRequest(null, "호스트", List.of(), null, null));
+        var guest = sessions.joinSession(id, new JoinRequest(null, "친구", List.of("갑각류"), null, null));
+        sessions.startSession(id, new HostActionRequest(host.participantId(), host.actionToken()));
+        var first = sessions.getCards(id, 1).cards();
+        assertEquals(5, first.size());
+
+        Long hostLiked = first.get(0).id();
+        sessions.submitSwipes(id, new SwipeBatchRequest(host.participantId(), host.actionToken(), 1,
+                first.stream().map(c -> new SwipeItem(c.id(), c.id().equals(hostLiked))).toList()));
+        var afterFirst = sessions.submitSwipes(id, new SwipeBatchRequest(guest.participantId(), guest.actionToken(), 1,
+                first.stream().map(c -> new SwipeItem(c.id(), false)).toList()));
+        assertEquals(2, afterFirst.currentRound());
+
+        var second = sessions.getCards(id, 2).cards();
+        String reason = "아직 선택하지 못한 취향 맞춤 탐색";
+        assertEquals(5, second.size());
+        assertEquals(3L, second.stream().filter(c -> reason.equals(c.selectionReason())).count());
+        var ids = new HashSet<Long>();
+        first.forEach(c -> assertTrue(ids.add(c.id())));
+        second.forEach(c -> {
+            assertTrue(ids.add(c.id()));
+            assertFalse(c.allergens().contains("갑각류"));
+        });
+
+        Long guestLiked = second.get(0).id();
+        sessions.submitSwipes(id, new SwipeBatchRequest(host.participantId(), host.actionToken(), 2,
+                second.stream().map(c -> new SwipeItem(c.id(), false)).toList()));
+        var afterSecond = sessions.submitSwipes(id, new SwipeBatchRequest(guest.participantId(), guest.actionToken(), 2,
+                second.stream().map(c -> new SwipeItem(c.id(), c.id().equals(guestLiked))).toList()));
+        assertEquals(3, afterSecond.currentRound());
+        var third = sessions.getCards(id, 3).cards();
+        assertEquals(5, third.size());
+        assertFalse(third.stream().anyMatch(c -> reason.equals(c.selectionReason())));
+        third.forEach(c -> {
+            assertTrue(ids.add(c.id()));
+            assertFalse(c.allergens().contains("갑각류"));
+        });
+    }
+
+    @Test
+    void soloWithNoLikesGetsAnEntireExplorationRound() {
+        String id = sessions.createSession().sessionId();
+        var solo = sessions.joinSession(id, new JoinRequest(null, "혼자", List.of(), null, null));
+        sessions.startSession(id, new HostActionRequest(solo.participantId(), solo.actionToken()));
+        var first = sessions.getCards(id, 1).cards();
+        var next = sessions.submitSwipes(id, new SwipeBatchRequest(solo.participantId(), solo.actionToken(), 1,
+                first.stream().map(c -> new SwipeItem(c.id(), false)).toList()));
+        assertEquals(2, next.currentRound());
+        var second = sessions.getCards(id, 2).cards();
+        assertEquals(5, second.size());
+        assertTrue(second.stream().allMatch(c -> "아직 선택하지 못한 취향 맞춤 탐색".equals(c.selectionReason())));
     }
 }

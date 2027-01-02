@@ -207,57 +207,52 @@ public class TasteService {
     }
 
     public GroupPastProfile buildGroupPastProfile(List<String> userKeys, Map<Long, Menu> allMenuMap) {
+        return combinePastProfiles(buildIndividualPastProfiles(userKeys, allMenuMap));
+    }
+
+    // 한 번의 일괄 조회로 그룹 평균과 개별 취향을 모두 계산할 수 있도록 분리한다.
+    Map<String, UserPastProfile> buildIndividualPastProfiles(List<String> userKeys, Map<Long, Menu> allMenuMap) {
         List<String> cleanKeys = userKeys == null ? List.of() : userKeys.stream()
                 .filter(k -> k != null && !k.isBlank())
                 .map(String::trim)
                 .distinct()
                 .toList();
-        if (cleanKeys.isEmpty()) {
-            return new GroupPastProfile(0, Map.of());
-        }
+        if (cleanKeys.isEmpty()) return Map.of();
 
         List<UserTasteSwipe> allHistory = tasteSwipeRepository.findByUserKeyInOrderByCreatedAtDesc(cleanKeys);
         Map<String, List<UserTasteSwipe>> byUser = allHistory.stream()
                 .collect(Collectors.groupingBy(UserTasteSwipe::getUserKey));
-
-        int totalSwipesSum = 0;
-        int activeUsers = 0;
-        List<Map<String, Double>> perUserScores = new ArrayList<>();
+        Map<String, UserPastProfile> profiles = new LinkedHashMap<>();
 
         for (String key : cleanKeys) {
-            List<UserTasteSwipe> list = byUser.getOrDefault(key, List.of());
-            if (!list.isEmpty()) {
-                double eff = 0.0;
-                int seen = 0;
-                for (UserTasteSwipe sw : list) {
-                    if (++seen > MAX_HISTORY_PER_USER) break;
-                    eff += "SESSION".equals(sw.getSource()) ? 0.35 : 1.0;
-                }
-                totalSwipesSum += (int) Math.round(eff);
-                activeUsers++;
-                perUserScores.add(computeSingleUserFeatureScores(list, allMenuMap));
+            List<UserTasteSwipe> history = byUser.getOrDefault(key, List.of());
+            if (history.isEmpty()) continue;
+            double effectiveSwipes = 0.0;
+            int seen = 0;
+            for (UserTasteSwipe sw : history) {
+                if (++seen > MAX_HISTORY_PER_USER) break;
+                effectiveSwipes += "SESSION".equals(sw.getSource()) ? 0.35 : 1.0;
             }
+            profiles.put(key, new UserPastProfile((int) Math.round(effectiveSwipes),
+                    computeSingleUserFeatureScores(history, allMenuMap)));
         }
+        return profiles;
+    }
 
-        if (perUserScores.isEmpty()) {
-            return new GroupPastProfile(0, Map.of());
+    static GroupPastProfile combinePastProfiles(Map<String, UserPastProfile> profiles) {
+        if (profiles.isEmpty()) return new GroupPastProfile(0, Map.of());
+
+        int totalSwipesSum = 0;
+        Map<String, Double> featureSums = new HashMap<>();
+        for (UserPastProfile profile : profiles.values()) {
+            totalSwipesSum += profile.effectiveSwipes();
+            profile.featureScores().forEach((feature, value) -> featureSums.merge(feature, value, Double::sum));
         }
+        featureSums.replaceAll((feature, sum) -> clamp(sum / profiles.size(), -1.0, 1.0));
+        return new GroupPastProfile(totalSwipesSum / profiles.size(), featureSums);
+    }
 
-        Set<String> allFeatures = new HashSet<>();
-        perUserScores.forEach(m -> allFeatures.addAll(m.keySet()));
-
-        Map<String, Double> groupScores = new HashMap<>();
-        for (String feature : allFeatures) {
-            double sum = 0.0;
-            for (Map<String, Double> userMap : perUserScores) {
-                double v = userMap.getOrDefault(feature, 0.0);
-                sum += v;
-            }
-            double avg = sum / perUserScores.size();
-            groupScores.put(feature, clamp(avg, -1.0, 1.0));
-        }
-
-        return new GroupPastProfile(totalSwipesSum / activeUsers, groupScores);
+    record UserPastProfile(int effectiveSwipes, Map<String, Double> featureScores) {
     }
 
     public Map<Long, long[]> loadGlobalFeedbackMap() {

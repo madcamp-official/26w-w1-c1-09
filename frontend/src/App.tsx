@@ -1044,6 +1044,9 @@ function App() {
             const matchEntries = selectedRestaurant.participantMatches
               ? Object.entries(selectedRestaurant.participantMatches)
               : [];
+            const superTotal = selectedRestaurant.superLikeTotal ?? 0;
+            const superCovered = selectedRestaurant.superLikeCoveredCount ?? 0;
+            const superMatches = selectedRestaurant.superLikeMatches ?? {};
 
             const metaTitle = isVenueMode ? (actualCategory || displayMenu) : displayMenu;
             const metaStatus = result?.matchType === "UNANIMOUS"
@@ -1087,11 +1090,18 @@ function App() {
                       {selectedRestaurant.menuVerified ? "메뉴 확인됨" : "메뉴 미확인"}
                     </span>
                   )}
+                  {superTotal > 0 && (
+                    <span className={"badge " + (superCovered === superTotal ? "verified" : "unverified")}>
+                      슈퍼 좋아요 {superCovered}/{superTotal}명
+                    </span>
+                  )}
                 </div>
                 {matchEntries.length > 0 ? (
                   <p className="matched-menus">
                     확인된 메뉴:{" "}
-                    {matchEntries.map(([who, dish]) => `${who}님(${dish})`).join(", ")}
+                    {matchEntries.map(([who, dish]) =>
+                      `${who}님(${dish}${Object.prototype.hasOwnProperty.call(superMatches, who) ? " · 슈퍼 좋아요" : ""})`
+                    ).join(", ")}
                   </p>
                 ) : (
                   selectedRestaurant.menuVerified &&
