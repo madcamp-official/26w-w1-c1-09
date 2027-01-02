@@ -1,6 +1,7 @@
 package com.madcamp.dto;
 
 import java.util.List;
+import java.util.Map;
 
 public final class RestaurantDtos {
 
@@ -43,8 +44,35 @@ public final class RestaurantDtos {
             Double rating,
             Integer reviewCount,
             boolean menuVerified,
-            List<String> matchedMenus
+            List<String> matchedMenus,
+            int coveredCount,
+            int totalParticipants,
+            boolean generalist,
+            Map<String, String> participantMatches
     ) {
+        public RestaurantItem(
+                String id,
+                String name,
+                String category,
+                String address,
+                String roadAddress,
+                String phone,
+                Integer distanceMeters,
+                double lat,
+                double lng,
+                String placeUrl,
+                Double rating,
+                Integer reviewCount,
+                boolean menuVerified,
+                List<String> matchedMenus
+        ) {
+            this(
+                    id, name, category, address, roadAddress, phone,
+                    distanceMeters, lat, lng, placeUrl, rating, reviewCount,
+                    menuVerified, matchedMenus,
+                    menuVerified ? 1 : 0, 1, false, Map.of()
+            );
+        }
     }
 
     public record RestaurantSearchResponse(

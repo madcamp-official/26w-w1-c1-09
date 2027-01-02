@@ -311,15 +311,16 @@ function App() {
         const query = status.location || locationQuery;
         const distance = status.radiusMeters || radius;
         const sharedOrigin = status.lat != null && status.lng != null ? { inputQuery: query, placeName: query, addressName: query, lat: status.lat, lng: status.lng } : null;
-        const menu = status.proposal || result.recommendedMenu;
-        const keyword = status.proposal?.searchKeyword || result.searchKeyword;
+        const isVenueCompromise = !status.proposal && result.matchType === "VENUE_COMPROMISE";
+        const menu = isVenueCompromise ? null : (status.proposal || result.recommendedMenu);
+        const keyword = isVenueCompromise ? "" : (status.proposal?.searchKeyword || result.searchKeyword);
         setChosen(menu);
         setOverrideKeyword(keyword);
         setLocationQuery(query);
         setRadius(distance);
         setOrigin(sharedOrigin);
         void action(() => search(distance, keyword, menu, room, query, sharedOrigin));
-      } else if (result.matchType !== "UNANIMOUS") {
+      } else if (result.matchType !== "UNANIMOUS" && result.matchType !== "VENUE_COMPROMISE") {
         if (stage !== (status.proposal ? "compromise" : "no-match")) go(status.proposal ? "compromise" : "no-match");
       } else if (stage !== "wait") go("wait");
       return;
@@ -429,7 +430,8 @@ function App() {
       go("lobby");
     } else if (identity && result) {
       if (identity.isHost) setStatus(await api.settings(room, identity.participantId, locationQuery, distance, origin));
-      await search(distance, overrideKeyword || result.searchKeyword, chosen);
+      const isVenue = result.matchType === "VENUE_COMPROMISE" && !status?.proposal;
+      await search(distance, isVenue ? "" : (overrideKeyword || result.searchKeyword), isVenue ? null : chosen);
     } else {
       const created = await api.create();
       const data = await api.join(created.sessionId, { nickname: nickname || "나", allergens: allRestrictions(), userKey: getUserKey() });
@@ -659,11 +661,39 @@ function App() {
             <span className={"badge " + (selectedRestaurant.menuVerified ? "verified" : "unverified")}>
               {selectedRestaurant.menuVerified ? "메뉴 확인됨" : "메뉴 미확인"}
             </span>
+            {selectedRestaurant.totalParticipants != null && selectedRestaurant.totalParticipants > 1 && selectedRestaurant.coveredCount != null && (
+              <span className={"badge " + (selectedRestaurant.coveredCount >= selectedRestaurant.totalParticipants ? "verified" : "unverified")}>
+                {selectedRestaurant.coveredCount >= selectedRestaurant.totalParticipants
+                  ? "전원 만족"
+                  : `${selectedRestaurant.coveredCount}/${selectedRestaurant.totalParticipants}명 만족`}
+              </span>
+            )}
+            {selectedRestaurant.totalParticipants != null && selectedRestaurant.totalParticipants > 1 && (
+              <span className={"badge " + (selectedRestaurant.generalist ? "unverified" : "verified")}>
+                {selectedRestaurant.generalist ? "종합식당" : "전문점"}
+              </span>
+            )}
           </div>
-          {selectedRestaurant.menuVerified && selectedRestaurant.matchedMenus && selectedRestaurant.matchedMenus.length > 0 && (
-            <p className="matched-menus">확인된 메뉴: {selectedRestaurant.matchedMenus.slice(0, 2).join(", ")}</p>
+          {selectedRestaurant.participantMatches && Object.keys(selectedRestaurant.participantMatches).length > 0 ? (
+            <p className="matched-menus">
+              {Object.entries(selectedRestaurant.participantMatches)
+                .map(([who, dish]) => `${who} → ${dish}`)
+                .join(" · ")}
+            </p>
+          ) : (
+            selectedRestaurant.menuVerified && selectedRestaurant.matchedMenus && selectedRestaurant.matchedMenus.length > 0 && (
+              <p className="matched-menus">확인된 메뉴: {selectedRestaurant.matchedMenus.slice(0, 2).join(", ")}</p>
+            )
           )}
-          <p>{displayMenu} · {result?.matchType === "UNANIMOUS" ? result.totalParticipants + "명 모두 좋아요" : "추천"} · {formatRadius(radius)} 이내</p>
+          <p>
+            {displayMenu} ·{" "}
+            {result?.matchType === "UNANIMOUS"
+              ? result.totalParticipants + "명 모두 좋아요"
+              : result?.matchType === "VENUE_COMPROMISE"
+                ? "각자 메뉴 동시 만족"
+                : "추천"}{" "}
+            · {formatRadius(radius)} 이내
+          </p>
           <p>{status?.proposal ? "모두 동의한 절충 메뉴를 검색했어요." : result?.reason || "카카오맵 검색 결과"}</p>
           <p>{selectedRestaurant.roadAddress || selectedRestaurant.address}</p>
         </article>

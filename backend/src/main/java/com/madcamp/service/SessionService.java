@@ -37,6 +37,10 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import com.madcamp.dto.RestaurantDtos.ResolvedLocation;
+import com.madcamp.dto.RestaurantDtos.RestaurantItem;
+import com.madcamp.dto.RestaurantDtos.RestaurantSearchRequest;
+import com.madcamp.dto.RestaurantDtos.RestaurantSearchResponse;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -90,6 +94,7 @@ public class SessionService {
     private final SwipeResponseRepository swipeResponseRepository;
     private final SessionRoundCardRepository roundCardRepository;
     private final TasteService tasteService;
+    private final KakaoMapService kakaoMapService;
 
     private static final String ROOM_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private static final int ROOM_CODE_LENGTH = 4;
@@ -345,10 +350,16 @@ public class SessionService {
                 .map(c -> toDto(c.menu, c.reason))
                 .toList();
 
+        String effectiveMatchType = "VENUE_COMPROMISE".equals(session.getMatchType())
+                ? "VENUE_COMPROMISE"
+                : outcome.matchType;
+        String effectiveReason = ("VENUE_COMPROMISE".equals(effectiveMatchType) && !"VENUE_COMPROMISE".equals(outcome.matchType))
+                ? "참여자 각자가 선택한 메뉴를 함께 즐길 수 있는 주변 전문 식당을 찾았습니다."
+                : outcome.reason;
         return new ResultResponse(
                 sessionId,
-                outcome.matchType,
-                outcome.reason,
+                effectiveMatchType,
+                effectiveReason,
                 outcome.searchKeyword,
                 outcome.recommendedVenueType,
                 outcome.matchedMenuNames,
@@ -365,9 +376,23 @@ public class SessionService {
     private void advanceAfterRound(GroupSession session) {
         String sessionId = session.getSessionId();
         int finishedRound = session.getCurrentRound();
+        int participantCount = participantRepository.findBySessionId(sessionId).size();
 
-        // 1라운드(5장) 후에는 무조건 2라운드 진행 (최소 10장)
+        // 1라운드(5장) 후: 2인 이상일 때 만장일치 또는 실제 주변 '전원 커버 전문점' 확보 시 즉시 종료
+        // (종합식당/보험만 잡히면 종료하지 않고 2라운드로 진행)
         if (finishedRound == 1) {
+            if (participantCount >= 2) {
+                EvaluationOutcome midOutcome = evaluateSession(sessionId);
+                if ("UNANIMOUS".equals(midOutcome.matchType)) {
+                    finalizeSession(session, midOutcome);
+                    return;
+                }
+                List<RestaurantItem> earlyMatches = findRealGroupRestaurants(session, 3, false);
+                if (hasSpecialistFullCoverage(earlyMatches, participantCount)) {
+                    finalizeSession(session, upgradeOutcomeToRealVenueMatch(midOutcome, earlyMatches.get(0)));
+                    return;
+                }
+            }
             if (generateAndSaveRoundCards(sessionId, 2) > 0) {
                 session.startRound(2);
                 groupSessionRepository.save(session);
@@ -377,10 +402,20 @@ public class SessionService {
             return;
         }
 
-        // 2라운드(10장) 후: 확실한 합의(만장일치 또는 DISLIKE 0 + 과반 LIKE)가 있으면 조기 종료, 아니면 3라운드
+        // 2라운드(10장) 후: 만장일치 또는 '전원 커버 전문점' 확보 시 즉시 종료, 없으면 3라운드 진행
         if (finishedRound == 2 && MAX_ROUNDS >= 3) {
             EvaluationOutcome midOutcome = evaluateSession(sessionId);
-            if (midOutcome.canFinishEarly) {
+            if ("UNANIMOUS".equals(midOutcome.matchType)) {
+                finalizeSession(session, midOutcome);
+                return;
+            }
+            if (participantCount >= 2) {
+                List<RestaurantItem> midMatches = findRealGroupRestaurants(session, 3, false);
+                if (hasSpecialistFullCoverage(midMatches, participantCount)) {
+                    finalizeSession(session, upgradeOutcomeToRealVenueMatch(midOutcome, midMatches.get(0)));
+                    return;
+                }
+            } else if (midOutcome.canFinishEarly) {
                 finalizeSession(session, midOutcome);
                 return;
             }
@@ -393,8 +428,15 @@ public class SessionService {
             return;
         }
 
-        // 3라운드(15장) 후 무조건 종료
-        finalizeSession(session);
+        // 3라운드(15장) 후 종료: 전문점 우선, 없으면 종합식당(보험)까지 허용해 전원 커버 확인
+        EvaluationOutcome finalOutcome = evaluateSession(sessionId);
+        if (participantCount >= 2 && !"UNANIMOUS".equals(finalOutcome.matchType)) {
+            List<RestaurantItem> finalMatches = findRealGroupRestaurants(session, 5, true);
+            if (hasAnyFullCoverage(finalMatches, participantCount)) {
+                finalOutcome = upgradeOutcomeToRealVenueMatch(finalOutcome, finalMatches.get(0));
+            }
+        }
+        finalizeSession(session, finalOutcome);
     }
 
     private void finalizeSession(GroupSession session) {
@@ -410,8 +452,203 @@ public class SessionService {
                 outcome.recommendedVenueType,
                 outcome.reason
         );
-        session.propose("UNANIMOUS".equals(outcome.matchType) ? null : nextProposal(session));
+        boolean skipProposal = "UNANIMOUS".equals(outcome.matchType) || "VENUE_COMPROMISE".equals(outcome.matchType);
+        session.propose(skipProposal ? null : nextProposal(session));
         groupSessionRepository.save(session);
+    }
+
+    public RestaurantSearchResponse searchRestaurantsForSession(String sessionId, RestaurantSearchRequest request) {
+        GroupSession session = findSessionOrThrow(sessionId);
+        ResultResponse result = getResult(sessionId);
+
+        if ("VENUE_COMPROMISE".equals(result.matchType())) {
+            ResolvedLocation origin = resolveOriginForSearch(session, request);
+            int radius = (request != null && request.radiusMeters() != null)
+                    ? request.radiusMeters()
+                    : (session.getRadiusMeters() != null ? session.getRadiusMeters() : 1000);
+            String sort = (request != null && request.sort() != null && !request.sort().isBlank())
+                    ? request.sort().trim().toLowerCase()
+                    : "accuracy";
+
+            GroupLikeContext ctx = buildGroupLikeContext(sessionId, true);
+            if (origin != null && ctx.likesByParticipant().size() >= 2 && !ctx.searchQueries().isEmpty()) {
+                List<RestaurantItem> groupRestaurants = kakaoMapService.searchForGroup(
+                        origin, radius, sort, ctx.likesByParticipant(), ctx.searchQueries()
+                );
+                if (!groupRestaurants.isEmpty()) {
+                    String label = (result.matchedMenuNames() != null && !result.matchedMenuNames().isEmpty())
+                            ? String.join(" · ", result.matchedMenuNames())
+                            : "그룹 맞춤 식당";
+                    return new RestaurantSearchResponse(
+                            sessionId,
+                            label,
+                            radius,
+                            sort,
+                            origin,
+                            groupRestaurants.size(),
+                            groupRestaurants
+                    );
+                }
+            }
+        }
+        return kakaoMapService.searchRestaurants(sessionId, request, result);
+    }
+
+    private record GroupLikeContext(Map<String, List<String>> likesByParticipant, List<String> searchQueries) {
+    }
+
+    private List<RestaurantItem> findRealGroupRestaurants(
+            GroupSession session,
+            int maxQueries,
+            boolean includeGeneralistFallback
+    ) {
+        if (!kakaoMapService.isApiConfigured()) {
+            return List.of();
+        }
+        try {
+            ResolvedLocation origin = resolveOriginForSearch(session, null);
+            if (origin == null) {
+                return List.of();
+            }
+            GroupLikeContext ctx = buildGroupLikeContext(session.getSessionId(), includeGeneralistFallback);
+            if (ctx.likesByParticipant().size() < 2 || ctx.searchQueries().isEmpty()) {
+                return List.of();
+            }
+            int radius = (session.getRadiusMeters() != null && session.getRadiusMeters() > 0)
+                    ? session.getRadiusMeters()
+                    : 1000;
+            List<String> queries = ctx.searchQueries().size() > maxQueries
+                    ? ctx.searchQueries().subList(0, maxQueries)
+                    : ctx.searchQueries();
+            return kakaoMapService.searchForGroup(origin, radius, "accuracy", ctx.likesByParticipant(), queries);
+        } catch (Exception ignored) {
+            return List.of();
+        }
+    }
+
+    private ResolvedLocation resolveOriginForSearch(GroupSession session, RestaurantSearchRequest request) {
+        if (request != null && request.lat() != null && request.lng() != null) {
+            String label = (request.location() != null && !request.location().isBlank())
+                    ? request.location().trim()
+                    : "현재 위치";
+            return new ResolvedLocation(label, label, "현재 위치", request.lat(), request.lng());
+        }
+        if (request != null && request.location() != null && !request.location().isBlank()) {
+            return kakaoMapService.resolveLocation(request.location().trim());
+        }
+        if (session.getLat() != null && session.getLng() != null) {
+            String label = (session.getLocationQuery() != null && !session.getLocationQuery().isBlank())
+                    ? session.getLocationQuery().trim()
+                    : "출발 위치";
+            return new ResolvedLocation(label, label, label, session.getLat(), session.getLng());
+        }
+        if (session.getLocationQuery() != null && !session.getLocationQuery().isBlank()) {
+            return kakaoMapService.resolveLocation(session.getLocationQuery().trim());
+        }
+        return null;
+    }
+
+    private GroupLikeContext buildGroupLikeContext(String sessionId, boolean includeGeneralistFallback) {
+        List<SessionParticipant> participants = participantRepository.findBySessionId(sessionId);
+        List<SwipeResponse> swipes = swipeResponseRepository.findBySessionId(sessionId);
+        Map<Long, Menu> allMenuMap = menuRepository.findAll().stream()
+                .collect(Collectors.toMap(Menu::getId, m -> m));
+
+        Map<String, List<SwipeResponse>> byParticipant = swipes.stream()
+                .collect(Collectors.groupingBy(SwipeResponse::getParticipantId));
+
+        Map<String, List<String>> likesByParticipant = new LinkedHashMap<>();
+        List<List<String>> perParticipantKeywords = new ArrayList<>();
+        Set<String> usedLabels = new HashSet<>();
+
+        for (SessionParticipant p : participants) {
+            List<SwipeResponse> pSwipes = byParticipant.getOrDefault(p.getParticipantId(), List.of());
+            List<String> likedNames = new ArrayList<>();
+            List<String> likedKeywords = new ArrayList<>();
+            for (SwipeResponse r : pSwipes) {
+                if (!r.isLiked()) {
+                    continue;
+                }
+                Menu m = allMenuMap.get(r.getMenuId());
+                if (m == null) {
+                    continue;
+                }
+                if (!likedNames.contains(m.getName())) {
+                    likedNames.add(m.getName());
+                }
+                String kw = (m.getSearchKeyword() != null && !m.getSearchKeyword().isBlank())
+                        ? m.getSearchKeyword().trim()
+                        : m.getName();
+                if (!likedKeywords.contains(kw)) {
+                    likedKeywords.add(kw);
+                }
+            }
+            if (!likedNames.isEmpty()) {
+                String baseLabel = (p.getNickname() != null && !p.getNickname().isBlank())
+                        ? p.getNickname().trim()
+                        : p.getParticipantId();
+                String label = baseLabel;
+                int suffix = 2;
+                while (!usedLabels.add(label)) {
+                    label = baseLabel + " (" + suffix++ + ")";
+                }
+                likesByParticipant.put(label, likedNames);
+                perParticipantKeywords.add(likedKeywords);
+            }
+        }
+
+        // 검색 키워드 구성: 1) 비종합 공통 업종 -> 2) 참여자별 선호 키워드 라운드로빈 -> 3) 종합분식(보험 허용 시)
+        LinkedHashSet<String> queries = new LinkedHashSet<>();
+        VenueMatch common = findCommonVenueType(byParticipant, allMenuMap);
+        if (common != null && common.searchKeyword != null && !common.searchKeyword.isBlank()) {
+            boolean isGenVenue = "종합분식".equals(common.venueType) || "분식".equals(common.venueType);
+            if (!isGenVenue) {
+                queries.add(common.searchKeyword.trim());
+            }
+        }
+
+        int maxDepth = perParticipantKeywords.stream().mapToInt(List::size).max().orElse(0);
+        for (int i = 0; i < maxDepth; i++) {
+            for (List<String> kws : perParticipantKeywords) {
+                if (i < kws.size()) {
+                    queries.add(kws.get(i));
+                }
+            }
+        }
+
+        if (includeGeneralistFallback) {
+            queries.add("분식");
+        }
+
+        return new GroupLikeContext(likesByParticipant, new ArrayList<>(queries));
+    }
+
+    private boolean hasSpecialistFullCoverage(List<RestaurantItem> items, int participantCount) {
+        return items.stream().anyMatch(item -> item.coveredCount() >= participantCount && !item.generalist());
+    }
+
+    private boolean hasAnyFullCoverage(List<RestaurantItem> items, int participantCount) {
+        return items.stream().anyMatch(item -> item.coveredCount() >= participantCount);
+    }
+
+    private EvaluationOutcome upgradeOutcomeToRealVenueMatch(EvaluationOutcome base, RestaurantItem best) {
+        List<String> matched = (best.matchedMenus() != null && !best.matchedMenus().isEmpty())
+                ? best.matchedMenus()
+                : base.matchedMenuNames;
+        String kind = best.generalist() ? "함께 즐길 수 있는 식당" : "모두의 메뉴를 함께 파는 전문 식당";
+        String reason = "참여자 전원(" + best.coveredCount() + "명)이 원하는 메뉴를 한 곳에서 해결할 수 있는 " + kind + "('" + best.name() + "' 등)을 찾았습니다.";
+        return new EvaluationOutcome(
+                "VENUE_COMPROMISE",
+                reason,
+                base.searchKeyword,
+                best.generalist() ? "종합식당" : "전문식당",
+                matched,
+                base.totalParticipants,
+                base.respondedParticipants,
+                base.recommendedMenu,
+                base.alternatives,
+                true
+        );
     }
 
     private Long nextProposal(GroupSession session) {

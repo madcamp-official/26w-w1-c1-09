@@ -9,6 +9,10 @@ import com.madcamp.entity.GroupSession;
 import com.madcamp.entity.PlaceDetailCache;
 import com.madcamp.repository.GroupSessionRepository;
 import com.madcamp.repository.PlaceDetailCacheRepository;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import com.madcamp.repository.MenuRepository;
+import com.madcamp.entity.Menu;
 import jakarta.annotation.PreDestroy;
 import tools.jackson.databind.JsonNode;
 
@@ -44,6 +48,7 @@ public class KakaoMapService {
     private static final long CACHE_TTL_DAYS = 7;
     private static final int FULL_MENU_THRESHOLD = 7;
     private static final int MIN_VERIFIED_COUNT = 3;
+    private static final int MAX_NEW_PANEL_FETCH = 15;
 
     // request.menuName()을 직접 넘겼을 때 카카오 로컬 검색용으로 변환 (공백 제거 키)
     private static final Map<String, String> SEARCH_QUERY_OVERRIDES = Map.ofEntries(
@@ -162,7 +167,8 @@ public class KakaoMapService {
 
     private final GroupSessionRepository groupSessionRepository;
     private final PlaceDetailCacheRepository placeDetailCacheRepository;
-    private final SessionService sessionService;
+    private final MenuRepository menuRepository;
+    private volatile List<Menu> cachedCatalogMenus;
     private final String kakaoRestApiKey;
     private final RestClient restClient;
     private final RestClient panelRestClient;
@@ -171,12 +177,12 @@ public class KakaoMapService {
     public KakaoMapService(
             GroupSessionRepository groupSessionRepository,
             PlaceDetailCacheRepository placeDetailCacheRepository,
-            SessionService sessionService,
+            MenuRepository menuRepository,
             @Value("${kakao.rest-api-key:}") String kakaoRestApiKey
     ) {
         this.groupSessionRepository = groupSessionRepository;
         this.placeDetailCacheRepository = placeDetailCacheRepository;
-        this.sessionService = sessionService;
+        this.menuRepository = menuRepository;
         this.kakaoRestApiKey = (kakaoRestApiKey == null) ? "" : kakaoRestApiKey.trim();
 
         SimpleClientHttpRequestFactory localFactory = new SimpleClientHttpRequestFactory();
@@ -201,7 +207,19 @@ public class KakaoMapService {
         panelExecutor.shutdown();
     }
 
+    public boolean isApiConfigured() {
+        return !kakaoRestApiKey.isBlank();
+    }
+
     public RestaurantSearchResponse searchRestaurants(String sessionId, RestaurantSearchRequest request) {
+        return searchRestaurants(sessionId, request, null);
+    }
+
+    public RestaurantSearchResponse searchRestaurants(
+            String sessionId,
+            RestaurantSearchRequest request,
+            ResultResponse sessionResult
+    ) {
         if (kakaoRestApiKey.isBlank()) {
             throw new ResponseStatusException(
                     HttpStatus.SERVICE_UNAVAILABLE,
@@ -240,7 +258,7 @@ public class KakaoMapService {
         }
 
         String sort = normalizeSort(request.sort());
-        ResolvedMenuTarget target = resolveMenuTarget(sessionId, request.menuName());
+        ResolvedMenuTarget target = resolveMenuTarget(request.menuName(), sessionResult);
 
         ResolvedLocation origin;
         if (hasCoords) {
@@ -307,6 +325,7 @@ public class KakaoMapService {
                     : findMatchedMenus(detail.getMenuList(), menuName);
             boolean verified = !matchedMenus.isEmpty();
 
+            boolean generalist = isGeneralist(detail, safe(doc.category_name()));
             RestaurantItem item = new RestaurantItem(
                     pid,
                     safe(doc.place_name()),
@@ -321,7 +340,11 @@ public class KakaoMapService {
                     detail != null ? detail.getRating() : null,
                     detail != null ? detail.getReviewCount() : null,
                     verified,
-                    matchedMenus
+                    matchedMenus,
+                    verified ? 1 : 0,
+                    1,
+                    generalist,
+                    Map.of()
             );
 
             if (verified) {
@@ -368,6 +391,9 @@ public class KakaoMapService {
 
         if (missingIds.isEmpty()) {
             return result;
+        }
+        if (missingIds.size() > MAX_NEW_PANEL_FETCH) {
+            missingIds = new ArrayList<>(missingIds.subList(0, MAX_NEW_PANEL_FETCH));
         }
 
         List<CompletableFuture<PlaceDetailCache>> futures = missingIds.stream()
@@ -590,15 +616,188 @@ public class KakaoMapService {
         return sort;
     }
 
-    private ResolvedMenuTarget resolveMenuTarget(String sessionId, String requestedMenuName) {
+    /**
+     * 다중 참여자 LIKE 역매칭:
+     * 여러 검색 키워드로 주변 식당을 모은 뒤, panel3 메뉴판에서 각 참여자의 LIKE 메뉴를
+     * 동시에 해결할 수 있는 식당을 [전원 커버 전문점 -> 전원 커버 종합(보험) -> 부분 커버] 순으로 반환합니다.
+     */
+    public List<RestaurantItem> searchForGroup(
+            ResolvedLocation origin,
+            int radiusMeters,
+            String sort,
+            Map<String, List<String>> likesByParticipant,
+            List<String> searchQueries
+    ) {
+        if (kakaoRestApiKey.isBlank() || origin == null
+                || likesByParticipant == null || likesByParticipant.isEmpty()
+                || searchQueries == null || searchQueries.isEmpty()) {
+            return List.of();
+        }
+
+        int radius = Math.max(MIN_RADIUS_METERS, Math.min(MAX_RADIUS_METERS, radiusMeters));
+        String normalizedSort = normalizeSort(sort);
+
+        List<String> distinctQueries = searchQueries.stream()
+                .filter(this::isNotBlank)
+                .map(String::trim)
+                .distinct()
+                .limit(5)
+                .toList();
+
+        Map<String, KakaoKeywordDoc> mergedDocs = new LinkedHashMap<>();
+        for (String query : distinctQueries) {
+            KakaoKeywordResponse res = callKakaoKeyword(
+                    query,
+                    "FD6",
+                    String.valueOf(origin.lng()),
+                    String.valueOf(origin.lat()),
+                    radius,
+                    normalizedSort
+            );
+            if (res == null || res.documents() == null) {
+                continue;
+            }
+            for (KakaoKeywordDoc doc : res.documents()) {
+                String pid = safe(doc.id());
+                if (isNotBlank(pid)) {
+                    mergedDocs.putIfAbsent(pid, doc);
+                }
+            }
+        }
+
+        if (mergedDocs.isEmpty()) {
+            return List.of();
+        }
+
+        List<String> placeIds = new ArrayList<>(mergedDocs.keySet());
+        Map<String, PlaceDetailCache> detailMap = loadPlaceDetails(placeIds);
+        int totalParticipants = likesByParticipant.size();
+
+        List<RestaurantItem> candidates = new ArrayList<>();
+        for (Map.Entry<String, KakaoKeywordDoc> entry : mergedDocs.entrySet()) {
+            String pid = entry.getKey();
+            KakaoKeywordDoc doc = entry.getValue();
+            PlaceDetailCache detail = detailMap.get(pid);
+            if (detail == null || detail.getMenuList().isEmpty()) {
+                continue;
+            }
+
+            List<String> storeMenus = detail.getMenuList();
+            Map<String, String> participantMatches = new LinkedHashMap<>();
+            Set<String> matchedMenusSet = new LinkedHashSet<>();
+
+            for (Map.Entry<String, List<String>> pEntry : likesByParticipant.entrySet()) {
+                String participantLabel = pEntry.getKey();
+                List<String> likedMenus = pEntry.getValue();
+                if (likedMenus == null || likedMenus.isEmpty()) {
+                    continue;
+                }
+                for (String likedMenu : likedMenus) {
+                    List<String> hits = findMatchedMenus(storeMenus, likedMenu);
+                    if (!hits.isEmpty()) {
+                        participantMatches.put(participantLabel, hits.get(0));
+                        matchedMenusSet.add(hits.get(0));
+                        break;
+                    }
+                }
+            }
+
+            int covered = participantMatches.size();
+            if (covered == 0) {
+                continue;
+            }
+
+            boolean generalist = isGeneralist(detail, safe(doc.category_name()));
+            candidates.add(new RestaurantItem(
+                    pid,
+                    safe(doc.place_name()),
+                    safe(doc.category_name()),
+                    safe(doc.address_name()),
+                    safe(doc.road_address_name()),
+                    safe(doc.phone()),
+                    parseDistance(doc.distance()),
+                    parseDouble(doc.y(), "위도(y)"),
+                    parseDouble(doc.x(), "경도(x)"),
+                    safe(doc.place_url()),
+                    detail.getRating(),
+                    detail.getReviewCount(),
+                    true,
+                    new ArrayList<>(matchedMenusSet),
+                    covered,
+                    totalParticipants,
+                    generalist,
+                    participantMatches
+            ));
+        }
+
+        Comparator<RestaurantItem> baseComparator = buildComparator(normalizedSort);
+        candidates.sort((a, b) -> {
+            // 1) 커버 인원 많은 순 (전원 커버 최우선)
+            int covCmp = Integer.compare(b.coveredCount(), a.coveredCount());
+            if (covCmp != 0) {
+                return covCmp;
+            }
+            // 2) 같은 커버 인원이면 전문점 우선 (종합식당/보험은 뒤로)
+            int genCmp = Boolean.compare(a.generalist(), b.generalist());
+            if (genCmp != 0) {
+                return genCmp;
+            }
+            // 3) 베이지안 평점 & 거리순
+            return baseComparator.compare(a, b);
+        });
+
+        return candidates.size() > MAX_RESULTS ? candidates.subList(0, MAX_RESULTS) : candidates;
+    }
+
+    /**
+     * 전문점 vs 종합식당(보험) 판별:
+     * - 카테고리에 '종합분식' 또는 '도시락' 포함 -> 종합식당
+     * - 매칭된 대분류 >= 3 또는 (대분류 >= 2 && 대표개념 >= 7) -> 종합식당
+     */
+    public boolean isGeneralist(PlaceDetailCache detail, String categoryName) {
+        String cat = safe(categoryName);
+        if (cat.contains("종합분식") || cat.contains("도시락")) {
+            return true;
+        }
+        if (detail == null || detail.getMenuList().isEmpty()) {
+            return false;
+        }
+
+        List<Menu> catalog = getCatalogMenus();
+        List<String> storeMenus = detail.getMenuList();
+        int conceptCount = 0;
+        Set<String> matchedCategories = new HashSet<>();
+
+        for (Menu m : catalog) {
+            if (!findMatchedMenus(storeMenus, m.getName()).isEmpty()) {
+                conceptCount++;
+                if (m.getCategory() != null && !m.getCategory().isBlank()) {
+                    matchedCategories.add(m.getCategory().trim());
+                }
+            }
+        }
+        return matchedCategories.size() >= 3 || (matchedCategories.size() >= 2 && conceptCount >= 7);
+    }
+
+    private List<Menu> getCatalogMenus() {
+        List<Menu> menus = this.cachedCatalogMenus;
+        if (menus == null || menus.isEmpty()) {
+            menus = menuRepository.findAll();
+            if (!menus.isEmpty()) {
+                this.cachedCatalogMenus = menus;
+            }
+        }
+        return menus;
+    }
+
+    private ResolvedMenuTarget resolveMenuTarget(String requestedMenuName, ResultResponse result) {
         if (requestedMenuName != null && !requestedMenuName.isBlank()) {
             String menuName = requestedMenuName.trim();
             String searchQuery = SEARCH_QUERY_OVERRIDES.getOrDefault(normalizeText(menuName), menuName);
             return new ResolvedMenuTarget(menuName, searchQuery);
         }
 
-        ResultResponse result = sessionService.getResult(sessionId);
-        if (result.recommendedMenu() == null || result.recommendedMenu().name() == null) {
+        if (result == null || result.recommendedMenu() == null || result.recommendedMenu().name() == null) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
                     "추천된 최종 메뉴가 없습니다. menuName을 직접 지정해 주세요."
@@ -615,7 +814,7 @@ public class KakaoMapService {
     private record ResolvedMenuTarget(String menuName, String searchQuery) {
     }
 
-    private ResolvedLocation resolveLocation(String locationQuery) {
+    public ResolvedLocation resolveLocation(String locationQuery) {
         KakaoKeywordResponse keywordRes = callKakaoKeyword(locationQuery, null, null, null, null, null);
         if (keywordRes != null && keywordRes.documents() != null && !keywordRes.documents().isEmpty()) {
             KakaoKeywordDoc doc = keywordRes.documents().get(0);

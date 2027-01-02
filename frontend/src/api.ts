@@ -90,6 +90,10 @@ export interface Restaurant {
   reviewCount?: number | null;
   menuVerified?: boolean;
   matchedMenus?: string[];
+  coveredCount?: number;
+  totalParticipants?: number;
+  generalist?: boolean;
+  participantMatches?: Record<string, string>;
 }
 export interface RestaurantResponse {
   sessionId: string;
