@@ -1,0 +1,192 @@
+/* Scoped to the taste-test result, not the restaurant or swipe screens. */
+.phone.stage-taste:has(.taste-result) {
+  background: linear-gradient(151.6deg, #95bbea -36.6%, #d3e6fe 115.8%);
+}
+
+.taste-result {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  padding-top: clamp(36px, 13.65vh, 116px);
+  padding-bottom: 0;
+  font-family: "Pretendard Variable", Pretendard, sans-serif;
+}
+
+.screen .taste-result .taste-result-heading {
+  color: white;
+  text-align: center;
+  font-size: clamp(19px, 6vw, 24px);
+  font-weight: 600;
+  line-height: 1.28;
+  letter-spacing: -.035em;
+  margin: 0 0 clamp(26px, 6.1vh, 52px);
+}
+
+.taste-card-scene {
+  --taste-rx: 0deg;
+  --taste-ry: 0deg;
+  --taste-light-x: 50%;
+  --taste-light-y: 50%;
+  --taste-hue-shift: 0deg;
+  perspective: 900px;
+  width: 100%;
+  max-width: 329px;
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+  isolation: isolate;
+}
+
+.taste-card-scene[data-tilting="true"] { cursor: grabbing; }
+
+.taste-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  position: relative;
+  width: 100%;
+  min-height: 397px;
+  padding: 32px 16px;
+  border: 1px solid rgba(255,255,255,.96);
+  border-radius: 12px;
+  background: linear-gradient(135deg, #fff 8%, #fbfcff 47%, #fff 76%, #f9faff);
+  box-shadow: 0 12px 40px rgba(54,81,121,.22), 0 2px 6px rgba(49,73,106,.10),
+    inset 0 0 0 1px rgba(203,214,240,.33);
+  transform-style: preserve-3d;
+  transform: rotateX(var(--taste-rx)) rotateY(var(--taste-ry));
+  transition: transform 620ms cubic-bezier(.18,.82,.26,1.12), box-shadow 400ms ease;
+  /* The untransformed scene is the event target, avoiding edge flicker. */
+  pointer-events: none;
+}
+
+.taste-card-scene[data-tilting="true"] .taste-card {
+  transition: transform 85ms ease-out, box-shadow 180ms ease;
+  box-shadow: 0 18px 44px rgba(54,81,121,.25), 0 4px 9px rgba(49,73,106,.12);
+}
+
+.taste-card-foil,
+.taste-card-glare {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+.taste-card-foil {
+  background:
+    radial-gradient(ellipse at var(--taste-light-x) var(--taste-light-y),
+      rgba(205,222,255,.32), transparent 62%),
+    linear-gradient(calc(122deg + var(--taste-hue-shift)),
+      transparent 13%, rgba(239,211,236,.32) 29%, rgba(213,229,255,.38) 43%,
+      rgba(219,246,233,.30) 57%, rgba(255,241,216,.24) 69%, transparent 86%);
+  opacity: .48;
+  transition: opacity 360ms ease;
+}
+.taste-card-glare {
+  background: radial-gradient(ellipse at var(--taste-light-x) var(--taste-light-y),
+    rgba(255,255,255,.97), rgba(255,255,255,.35) 22%, transparent 56%);
+  opacity: .35;
+  transition: opacity 360ms ease;
+}
+.taste-card-scene[data-tilting="true"] .taste-card-foil { opacity: .82; }
+.taste-card-scene[data-tilting="true"] .taste-card-glare { opacity: .64; }
+
+.screen .taste-card .taste-card-title {
+  margin: 0;
+  position: relative;
+  color: #95bbea;
+  font-size: clamp(25px, 9vw, 36px);
+  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: -.05em;
+  text-align: center;
+  overflow-wrap: anywhere;
+  transform: translateZ(15px);
+}
+
+.taste-card-illustration {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 150px;
+  max-width: 75%;
+  height: 150px;
+  margin: 24px auto;
+  transform: translateZ(28px);
+}
+.taste-card-illustration img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.taste-card-summary {
+  position: relative;
+  margin: 0;
+  width: 100%;
+  min-height: 44px;
+  color: #666b73;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.8;
+  letter-spacing: -.025em;
+  text-align: center;
+  overflow-wrap: anywhere;
+  transform: translateZ(11px);
+}
+.taste-card-summary span { display: block; }
+
+.taste-card-logo {
+  position: relative;
+  width: 46px;
+  height: 16px;
+  object-fit: contain;
+  margin-top: auto;
+  padding: 0;
+  transform: translateZ(10px);
+}
+.taste-card-summary + .taste-card-logo { margin-top: 30px; }
+
+.taste-result-actions {
+  width: 100%;
+  max-width: 329px;
+  padding-top: 36px;
+  margin-top: auto;
+}
+
+.phone.stage-taste:not(.brand) .taste-result-actions .button {
+  color: var(--blue);
+  background: white;
+  border-color: white;
+}
+.phone.stage-taste:not(.brand) .taste-result-actions .button.blue-outline {
+  color: white;
+  background: transparent;
+  border-color: white;
+}
+
+@media (max-height: 740px) and (max-width: 499px) {
+  .taste-result { padding-top: 28px; }
+  .screen .taste-result .taste-result-heading { margin-bottom: 28px; }
+  .taste-card { min-height: 355px; padding-block: 24px; }
+  .taste-card-illustration { width: 132px; height: 132px; margin-block: 18px; }
+  .taste-card-summary + .taste-card-logo { margin-top: 22px; }
+  .taste-result-actions { padding-top: 28px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .taste-card-scene { cursor: auto; }
+  .taste-card-scene .taste-card,
+  .taste-card-scene[data-tilting="true"] .taste-card {
+    transform: none;
+    transition: none;
+  }
+  .taste-card-foil, .taste-card-glare { transition: none; }
+  .taste-card-title, .taste-card-illustration, .taste-card-summary, .taste-card-logo {
+    transform: none !important;
+  }
+}

@@ -3,6 +3,7 @@ import { api } from "./api";
 import type { MenuCard, Swipe, TasteProfile } from "./api";
 import { getUserKey } from "./storage";
 import { Button, MenuImage, closeIcon } from "./components";
+import { TasteResult } from "./TasteResult";
 import dislikeIcon from "./assets/dislike.svg";
 import likeIcon from "./assets/like.svg";
 import dislikeActive from "./assets/dislike-active.svg";
@@ -199,31 +200,20 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
     );
   }
 
+  if (profile && !error) {
+    return (
+      <TasteResult
+        profile={profile}
+        onClose={onClose}
+        onRetry={() => void loadCards()}
+      />
+    );
+  }
+
   return (
     <>
       {backBtn}
-      <h1 className="room-title">{profile?.tasteType || "내 음식 취향"}</h1>
-      {profile && (
-        <>
-          <p className="muted small center">{profile.summary}</p>
-          <div className="summary-stack">
-            <div>
-              <p>선호 태그</p>
-              <strong>{profile.topTags.join(", ") || "분석 중"}</strong>
-            </div>
-            <div>
-              <p>비선호 태그</p>
-              <strong>{profile.dislikedTags.join(", ") || "없음"}</strong>
-            </div>
-            <div>
-              <p>누적 취향 데이터</p>
-              <strong>
-                {profile.totalSwipes}회 · {profile.badgeText}
-              </strong>
-            </div>
-          </div>
-        </>
-      )}
+      <h1 className="room-title">취향 테스트</h1>
       {error && (
         <p className="error" role="alert">
           {error}
