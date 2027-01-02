@@ -214,14 +214,12 @@ export default function Admod() {
     }
   }
 
-  function togglePick(botId: string, menuId: number) {
+  function setPick(botId: string, menuId: number, nextVal: "none" | "like" | "super") {
     const serverUsed =
       status?.participants.find((p) => p.participantId === botId)?.superLikeUsed ?? false;
+    if (nextVal === "super" && serverUsed) return;
     setPicks((prev) => {
       const row = { ...(prev[botId] || {}) };
-      const cur = row[menuId] || "none";
-      const nextVal: "none" | "like" | "super" =
-        cur === "none" ? "like" : cur === "like" && !serverUsed ? "super" : "none";
       if (nextVal === "super") {
         Object.keys(row).forEach((k) => {
           const id = Number(k);
@@ -376,7 +374,7 @@ export default function Admod() {
           <div style={{ marginTop: 10, display: "flex", gap: 6, flexWrap: "wrap" }}>
             {status.participants.map((p) => (
               <span key={p.participantId} style={{ fontSize: 12, padding: "3px 8px", borderRadius: 999, background: p.isHost ? "#e8efff" : "#f2f4f7", color: "#222" }}>
-                {p.nickname}{p.isHost ? " (방장)" : ""}{p.currentRoundDone ? " ✓" : ""}
+                {p.nickname}{p.isHost ? " (방장)" : ""}{p.currentRoundDone ? " ✓" : ""}{p.superLikeUsed ? " ★" : ""}
               </span>
             ))}
           </div>
@@ -487,25 +485,48 @@ export default function Admod() {
                         </td>
                         {bots.map((b) => {
                           const state = picks[b.participantId]?.[c.id] || "none";
-                          const isSuper = state === "super";
-                          const isLike = state === "like";
-                          return (
-                            <td key={b.participantId} style={{ padding: "6px", textAlign: "center" }}>
+                          const serverUsed =
+                            status?.participants.find((p) => p.participantId === b.participantId)
+                              ?.superLikeUsed ?? false;
+                          const segBtn = (
+                            val: "none" | "like" | "super",
+                            label: string,
+                            activeBg: string,
+                            activeColor: string,
+                            disabled = false,
+                          ) => {
+                            const active = state === val;
+                            return (
                               <button
-                                onClick={() => togglePick(b.participantId, c.id)}
+                                type="button"
+                                disabled={disabled}
+                                title={disabled ? "이미 이 세션에서 슈퍼 좋아요 사용함" : undefined}
+                                onClick={() => setPick(b.participantId, c.id, val)}
                                 style={{
-                                  width: 44,
-                                  height: 32,
-                                  borderRadius: 8,
-                                  border: "1px solid " + (isSuper ? "#f59e0b" : isLike ? "#2563eb" : "#d1d5db"),
-                                  background: isSuper ? "#fef3c7" : isLike ? "#2563eb" : "#f8fafc",
-                                  color: isSuper ? "#b45309" : isLike ? "#fff" : "#64748b",
+                                  width: 28,
+                                  height: 28,
+                                  borderRadius: 6,
+                                  border: "1px solid " + (active ? activeBg : "#d1d5db"),
+                                  background: active ? activeBg : "#f8fafc",
+                                  color: active ? activeColor : "#64748b",
+                                  opacity: disabled ? 0.35 : 1,
                                   fontWeight: 700,
-                                  cursor: "pointer",
+                                  fontSize: 12,
+                                  cursor: disabled ? "not-allowed" : "pointer",
+                                  padding: 0,
                                 }}
                               >
-                                {isSuper ? "★" : isLike ? "O" : "X"}
+                                {label}
                               </button>
+                            );
+                          };
+                          return (
+                            <td key={b.participantId} style={{ padding: "6px 4px", textAlign: "center" }}>
+                              <div style={{ display: "inline-flex", gap: 3 }}>
+                                {segBtn("none", "X", "#475569", "#fff")}
+                                {segBtn("like", "O", "#2563eb", "#fff")}
+                                {segBtn("super", "★", "#95bbea", "#0f172a", serverUsed)}
+                              </div>
                             </td>
                           );
                         })}

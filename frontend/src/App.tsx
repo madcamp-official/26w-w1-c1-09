@@ -34,6 +34,8 @@ import dislikeIcon from "./assets/dislike.svg";
 import likeIcon from "./assets/like.svg";
 import dislikeActive from "./assets/dislike-active.svg";
 import likeActive from "./assets/like-active.svg";
+import superLikeIcon from "./assets/super-like.svg";
+import superLikeActive from "./assets/super-like-active.svg";
 import locationIcon from "./assets/33-868-imgIconCurrentLocation.svg";
 import { TasteTest } from "./TasteTest";
 import { QrInvite } from "./QrInvite";
@@ -959,20 +961,12 @@ function App() {
                     type="button"
                     aria-label={superLikeUsed ? "슈퍼 좋아요 사용 완료" : "슈퍼 좋아요 (세션 1회)"}
                     disabled={busy || sendingVote || superLikeUsed}
-                    className={"super-like-btn" + (superLikeUsed ? " used" : "") + (isSuperPull ? " active" : "")}
+                    className={"vote super-like-btn" + (superLikeUsed ? " used" : "") + (isSuperPull ? " active" : "")}
                     onClick={() => void animateVote(true, true)}
                   >
-                    <span className="super-star-wrap" aria-hidden="true">
-                      <svg className="super-star-svg" viewBox="0 0 24 24" width="18" height="18">
-                        <path
-                          fill="currentColor"
-                          d="M12 2.4l2.75 5.57 6.15.9-4.45 4.34 1.05 6.12L12 16.44l-5.5 2.89 1.05-6.12-4.45-4.34 6.15-.9L12 2.4z"
-                        />
-                      </svg>
-                      {!superLikeUsed && <span className="super-spark s1" />}
-                      {!superLikeUsed && <span className="super-spark s2" />}
-                    </span>
-                    <span>{superLikeUsed ? "슈퍼 좋아요 사용 완료" : "슈퍼 좋아요"}</span>
+                    <img src={isSuperPull ? superLikeActive : superLikeIcon} alt="" />
+                    {!superLikeUsed && <span className="super-spark s1" aria-hidden="true" />}
+                    {!superLikeUsed && <span className="super-spark s2" aria-hidden="true" />}
                   </button>
                 )}
                 <MenuImage menu={item} /><h2>{item.name}</h2>
