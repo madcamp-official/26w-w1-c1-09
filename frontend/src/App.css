@@ -548,7 +548,7 @@
 :is(.stage-swipe, :where(.stage-taste:has(.taste-swipe-deck))) .progress .liking { background: linear-gradient(90deg,white,#12121233); }
 :is(.stage-swipe, :where(.stage-taste:has(.taste-swipe-deck))) .progress .disliking { background: linear-gradient(90deg,white,#12121266); }
 .card-deck { position: relative; flex: 1; min-height: 420px; isolation: isolate; }
-.menu-card.deck-current, .menu-card.deck-next { border: 0; border-radius: 12px; background: white; width: 100%; height: 100%; position: absolute; inset: 0; display: flex; align-items: center; padding: 24px 32px 32px; gap: 0; touch-action: pan-y; }
+.menu-card.deck-current, .menu-card.deck-next { border: 0; border-radius: 12px; background: white; width: 100%; height: 100%; position: absolute; inset: 0; display: flex; align-items: center; padding: 20px 32px 28px; gap: 0; touch-action: none; }
 .menu-card.deck-current.sending { transition: transform 220ms ease-out; box-shadow: 0 12px 32px #12121233; }
 .menu-card.deck-next { z-index: -1; }
 .card-deck .placeholder { background: transparent; flex: 0 0 auto; width: 100%; height: clamp(155px, 28vh, 250px); min-height: 0; margin-top: 35px; }
@@ -738,4 +738,85 @@
   font-size: 14px;
   font-weight: 600;
   cursor: pointer;
+}
+
+/* === 3단계: 슈퍼 좋아요 (상단 반짝이는 별 & 위로 스와이프) === */
+.card-deck:has(.super-like-btn) .placeholder {
+  margin-top: 12px;
+}
+.super-like-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1.5px solid #fbbf24;
+  background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+  color: #b45309;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 2px 12px rgba(245, 158, 11, 0.28);
+  transition: transform 160ms ease, box-shadow 160ms ease, background 160ms ease;
+}
+.super-like-btn:active:not(:disabled),
+.super-like-btn.active {
+  transform: scale(1.08);
+  background: linear-gradient(135deg, #fde68a 0%, #fbbf24 100%);
+  color: #78350f;
+  box-shadow: 0 4px 20px rgba(245, 158, 11, 0.55);
+}
+.super-like-btn.used {
+  border-color: #e2e8f0;
+  background: #f8fafc;
+  color: #94a3b8;
+  box-shadow: none;
+  cursor: default;
+  font-weight: 600;
+}
+.super-star-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #f59e0b;
+}
+.super-like-btn.used .super-star-wrap {
+  color: #cbd5e1;
+}
+.super-like-btn:not(.used) .super-star-svg {
+  animation: super-star-pulse 1.8s ease-in-out infinite;
+}
+.super-spark {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: #f59e0b;
+  pointer-events: none;
+}
+.super-spark.s1 {
+  top: -3px;
+  right: -4px;
+  animation: super-twinkle 1.4s ease-in-out infinite;
+}
+.super-spark.s2 {
+  bottom: -2px;
+  left: -4px;
+  animation: super-twinkle 1.4s ease-in-out 0.7s infinite;
+}
+.menu-card.deck-current.super-pulling {
+  box-shadow: 0 0 0 2.5px #fbbf24, 0 14px 36px rgba(245, 158, 11, 0.35);
+}
+:is(.stage-swipe, :where(.stage-taste:has(.taste-swipe-deck))) .progress .super-liking {
+  background: linear-gradient(90deg, #fbbf24, #f59e0b);
+}
+@keyframes super-star-pulse {
+  0%, 100% { transform: scale(1) rotate(0deg); filter: drop-shadow(0 0 2px rgba(245, 158, 11, 0.4)); }
+  50% { transform: scale(1.16) rotate(8deg); filter: drop-shadow(0 0 7px rgba(245, 158, 11, 0.85)); }
+}
+@keyframes super-twinkle {
+  0%, 100% { opacity: 0.15; transform: scale(0.5); }
+  50% { opacity: 1; transform: scale(1.25); }
 }

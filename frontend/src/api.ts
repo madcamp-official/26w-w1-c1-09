@@ -22,6 +22,7 @@ export interface Participant {
   round3Done: boolean;
   currentRoundDone: boolean;
   agreedProposalId: number | null;
+  superLikeUsed?: boolean;
 }
 export interface SessionStatus {
   sessionId: string;
@@ -54,6 +55,7 @@ export interface Identity {
 export interface Swipe {
   menuId: number;
   liked: boolean;
+  superLiked?: boolean;
 }
 export interface Result {
   sessionId: string;

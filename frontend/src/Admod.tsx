@@ -62,7 +62,7 @@ export default function Admod() {
 
   const [cardsRound, setCardsRound] = useState(0);
   const [cards, setCards] = useState<MenuCard[]>([]);
-  const [picks, setPicks] = useState<Record<string, Record<number, boolean>>>({});
+  const [picks, setPicks] = useState<Record<string, Record<number, "none" | "like" | "super">>>({});
   const [venueHint, setVenueHint] = useState("");
   const [useDelay, setUseDelay] = useState(false);
 
@@ -117,11 +117,11 @@ export default function Admod() {
         setCardsRound(curRound);
         setVenueHint("");
         setPicks((prev) => {
-          const next: Record<string, Record<number, boolean>> = { ...prev };
+          const next: Record<string, Record<number, "none" | "like" | "super">> = { ...prev };
           bots.forEach((b) => {
-            const row: Record<number, boolean> = {};
+            const row: Record<number, "none" | "like" | "super"> = {};
             (res.cards || []).forEach((c) => {
-              row[c.id] = false;
+              row[c.id] = "none";
             });
             next[b.participantId] = row;
           });
@@ -215,20 +215,29 @@ export default function Admod() {
   }
 
   function togglePick(botId: string, menuId: number) {
-    setPicks((prev) => ({
-      ...prev,
-      [botId]: {
-        ...(prev[botId] || {}),
-        [menuId]: !prev[botId]?.[menuId],
-      },
-    }));
+    const serverUsed =
+      status?.participants.find((p) => p.participantId === botId)?.superLikeUsed ?? false;
+    setPicks((prev) => {
+      const row = { ...(prev[botId] || {}) };
+      const cur = row[menuId] || "none";
+      const nextVal: "none" | "like" | "super" =
+        cur === "none" ? "like" : cur === "like" && !serverUsed ? "super" : "none";
+      if (nextVal === "super") {
+        Object.keys(row).forEach((k) => {
+          const id = Number(k);
+          if (row[id] === "super") row[id] = "like";
+        });
+      }
+      row[menuId] = nextVal;
+      return { ...prev, [botId]: row };
+    });
   }
 
   function applyPreset(mode: "all" | "none" | "venue") {
     if (!cards.length || !bots.length) return;
-    const next: Record<string, Record<number, boolean>> = {};
+    const next: Record<string, Record<number, "none" | "like" | "super">> = {};
     if (mode === "all" || mode === "none") {
-      const val = mode === "all";
+      const val = mode === "all" ? "like" : "none";
       bots.forEach((b) => {
         next[b.participantId] = {};
         cards.forEach((c) => {
@@ -247,7 +256,7 @@ export default function Admod() {
         const chosenId = group[idx % group.length].id;
         next[b.participantId] = {};
         cards.forEach((c) => {
-          next[b.participantId][c.id] = c.id === chosenId;
+          next[b.participantId][c.id] = c.id === chosenId ? "like" : "none";
         });
       });
       const rest = group.slice(bots.length, bots.length + 3).map((c) => c.name);
@@ -272,7 +281,11 @@ export default function Admod() {
           await new Promise((r) => window.setTimeout(r, 800));
         }
         const row = picks[b.participantId] || {};
-        const responses = cards.map((c) => ({ menuId: c.id, liked: !!row[c.id] }));
+        const responses = cards.map((c) => ({
+          menuId: c.id,
+          liked: row[c.id] === "like" || row[c.id] === "super",
+          superLiked: row[c.id] === "super",
+        }));
         await admodFetch(`/sessions/${sessionId}/swipes`, {
           participantId: b.participantId,
           actionToken: b.actionToken,
@@ -282,7 +295,9 @@ export default function Admod() {
         if (!b.submittedRounds.includes(cardsRound)) {
           b.submittedRounds = [...b.submittedRounds, cardsRound];
         }
-        const likedNames = cards.filter((c) => row[c.id]).map((c) => c.name);
+        const likedNames = cards
+          .filter((c) => row[c.id] === "like" || row[c.id] === "super")
+          .map((c) => (row[c.id] === "super" ? `★${c.name}` : c.name));
         pushLog(`R${cardsRound} ${b.nickname} 제출 | O: ${likedNames.join(", ") || "없음"}`);
       }
       setBots(updated);
@@ -471,7 +486,9 @@ export default function Admod() {
                           <span style={{ marginLeft: 6, fontSize: 12, color: "#64748b" }}>{c.category}</span>
                         </td>
                         {bots.map((b) => {
-                          const liked = !!picks[b.participantId]?.[c.id];
+                          const state = picks[b.participantId]?.[c.id] || "none";
+                          const isSuper = state === "super";
+                          const isLike = state === "like";
                           return (
                             <td key={b.participantId} style={{ padding: "6px", textAlign: "center" }}>
                               <button
@@ -480,14 +497,14 @@ export default function Admod() {
                                   width: 44,
                                   height: 32,
                                   borderRadius: 8,
-                                  border: "1px solid " + (liked ? "#2563eb" : "#d1d5db"),
-                                  background: liked ? "#2563eb" : "#f8fafc",
-                                  color: liked ? "#fff" : "#64748b",
+                                  border: "1px solid " + (isSuper ? "#f59e0b" : isLike ? "#2563eb" : "#d1d5db"),
+                                  background: isSuper ? "#fef3c7" : isLike ? "#2563eb" : "#f8fafc",
+                                  color: isSuper ? "#b45309" : isLike ? "#fff" : "#64748b",
                                   fontWeight: 700,
                                   cursor: "pointer",
                                 }}
                               >
-                                {liked ? "O" : "X"}
+                                {isSuper ? "★" : isLike ? "O" : "X"}
                               </button>
                             </td>
                           );

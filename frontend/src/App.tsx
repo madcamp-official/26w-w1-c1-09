@@ -102,8 +102,8 @@ function App() {
   const [pollError, setPollError] = useState("");
   const [copied, setCopied] = useState("");
   const [manualCode, setManualCode] = useState("");
-  const pointer = useRef<number | null>(null);
-  const [drag, setDrag] = useState(0);
+  const pointer = useRef<{ x: number; y: number } | null>(null);
+  const [drag, setDrag] = useState({ x: 0, y: 0 });
   const [sendingVote, setSendingVote] = useState(false);
   const voteLock = useRef(false);
   const prefetchCreate = useRef<Promise<{ sessionId: string; inviteCode: string }> | null>(null);
@@ -637,25 +637,26 @@ function App() {
       setCards(data.cards);
       setCardRound(round);
       setCardIndex(next < 0 ? data.cards.length : next);
-      setDrag(0);
+      setDrag({ x: 0, y: 0 });
       go(next < 0 ? "wait" : "swipe");
     }).catch(e => { if (active) setError(errorText(e)); });
     return () => { active = false; };
   }, [identity, status?.sessionId, status?.status, status?.currentRound, status?.currentRoundDoneCount,
       status?.searchApproved, status?.proposal?.id, stage, cardRound, loadVersion, result, busy]);
 
-  async function vote(liked: boolean, delayMs = 0) {
+  async function vote(liked: boolean, delayMs = 0, superLiked = false) {
     if (!identity || !cards[cardIndex] || !cardRound) return;
     const card = cards[cardIndex];
+    const finalLiked = liked || superLiked;
     const saved = getSwipes(identity, cardRound).filter(
       (v) => v.menuId !== card.id,
     );
-    const next = [...saved, { menuId: card.id, liked }];
+    const next = [...saved, { menuId: card.id, liked: finalLiked, superLiked }];
     // Save only after success; a retry is safe because the server upserts each menu response.
     await Promise.all([
       delayMs > 0 ? new Promise((resolve) => window.setTimeout(resolve, delayMs)) : Promise.resolve(),
       api.swipe(room, identity.participantId, cardRound, [
-        { menuId: card.id, liked },
+        { menuId: card.id, liked: finalLiked, superLiked },
       ]),
     ]);
     write(swipeKey(identity, cardRound), next);
@@ -730,14 +731,15 @@ function App() {
       await search(distance, chosen?.searchKeyword, chosen, created.sessionId);
     }
   }
-  async function animateVote(liked: boolean) {
+  async function animateVote(liked: boolean, superLiked = false) {
     if (busy || voteLock.current) return;
+    if (superLiked && superLikeUsed) return;
     voteLock.current = true;
     setSendingVote(true);
     setVoteError("");
-    setDrag(liked ? 440 : -440);
-    try { await vote(liked, 220); } catch(e) { setVoteError(errorText(e)); }
-    finally { voteLock.current = false; setDrag(0); setSendingVote(false); }
+    setDrag(superLiked ? { x: 0, y: -520 } : { x: liked ? 440 : -440, y: 0 });
+    try { await vote(liked, 220, superLiked); } catch(e) { setVoteError(errorText(e)); }
+    finally { voteLock.current = false; setDrag({ x: 0, y: 0 }); setSendingVote(false); }
   }
   async function copy(value: string, label: string) {
     try {
@@ -748,6 +750,18 @@ function App() {
     }
   }
   const card = cards[cardIndex];
+  const superLikeUsed = (() => {
+    if (!identity) return false;
+    const serverUsed =
+      status?.participants.find((p) => p.participantId === identity.participantId)
+        ?.superLikeUsed ?? false;
+    if (serverUsed) return true;
+    const maxR = Math.max(cardRound, status?.currentRound || 1);
+    for (let r = 1; r <= maxR; r++) {
+      if (getSwipes(identity, r).some((v) => v.superLiked)) return true;
+    }
+    return false;
+  })();
   const proposal = status?.proposal;
   const agreedCount = status?.participants.filter(p => p.agreedProposalId === proposal?.id).length || 0;
   const alreadyAgreed = !!proposal && status?.participants.some(p => p.participantId === identity?.participantId && p.agreedProposalId === proposal.id);
@@ -887,40 +901,99 @@ function App() {
         </> : <p className="muted small center">방장이 시작하면 자동으로 넘어가요.</p>}</div>
       </>;
       })()}
-      {stage === "swipe" && card && <>
+      {stage === "swipe" && card && (() => {
+        const isSuperPull = !superLikeUsed && drag.y < -30 && Math.abs(drag.y) > Math.abs(drag.x) * 1.1;
+        const dragMag = Math.hypot(drag.x, drag.y);
+        return <>
         <div className="progress" aria-label={cardIndex + 1 + "/" + cards.length}>
-          {cards.map((c,i) => <span key={c.id} className={i < cardIndex ? "filled" : i === cardIndex && drag ? (drag > 0 ? "liking" : "disliking") : ""} />)}
+          {cards.map((c,i) => <span key={c.id} className={
+            i < cardIndex
+              ? "filled"
+              : i === cardIndex && dragMag > 0
+                ? (isSuperPull ? "super-liking" : drag.x > 0 ? "liking" : "disliking")
+                : ""
+          } />)}
         </div>
-        <div className={"card-deck" + (Math.abs(drag) > 30 || sendingVote ? " revealing" : "")}>
+        <div className={"card-deck" + (dragMag > 30 || sendingVote ? " revealing" : "")}>
           {[cards[cardIndex + 1], card].filter((item): item is MenuCard => !!item).map((item) => {
             const current = item.id === card.id;
             return (
               <div
                 key={item.id}
                 className={current
-                  ? "menu-card deck-current " + (sendingVote ? "sending" : pointer.current === null ? "settling" : "")
+                  ? "menu-card deck-current " +
+                    (sendingVote ? "sending " : pointer.current === null ? "settling " : "") +
+                    (isSuperPull ? "super-pulling" : "")
                   : "menu-card deck-next"}
                 aria-hidden={current ? undefined : true}
-                style={current ? { transform: `translateX(${drag}px) rotate(${drag / 25}deg)` } : undefined}
-                onPointerDown={current ? (e) => { if (busy || sendingVote || (e.target as HTMLElement).closest("button")) return; pointer.current = e.clientX; e.currentTarget.setPointerCapture(e.pointerId); } : undefined}
-                onPointerMove={current ? (e) => { if (pointer.current !== null) setDrag(e.clientX - pointer.current); } : undefined}
-                onPointerCancel={current ? () => { pointer.current = null; setDrag(0); } : undefined}
-                onPointerUp={current ? (e) => { if (pointer.current === null) return; const delta = e.clientX - pointer.current; pointer.current = null; if (Math.abs(delta) > 60) void animateVote(delta > 0); else setDrag(0); } : undefined}
+                style={current ? { transform: `translate3d(${drag.x}px, ${drag.y}px, 0) rotate(${drag.x / 25}deg)` } : undefined}
+                onPointerDown={current ? (e) => {
+                  if (busy || sendingVote || (e.target as HTMLElement).closest("button")) return;
+                  pointer.current = { x: e.clientX, y: e.clientY };
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } : undefined}
+                onPointerMove={current ? (e) => {
+                  if (!pointer.current) return;
+                  const dx = e.clientX - pointer.current.x;
+                  const rawDy = e.clientY - pointer.current.y;
+                  const dy = !superLikeUsed && rawDy < 0 ? rawDy : 0;
+                  setDrag({ x: dx, y: dy });
+                } : undefined}
+                onPointerCancel={current ? () => { pointer.current = null; setDrag({ x: 0, y: 0 }); } : undefined}
+                onPointerUp={current ? (e) => {
+                  if (!pointer.current) return;
+                  const dx = e.clientX - pointer.current.x;
+                  const dy = e.clientY - pointer.current.y;
+                  pointer.current = null;
+                  if (!superLikeUsed && dy < -75 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+                    void animateVote(true, true);
+                  } else if (Math.abs(dx) > 60) {
+                    void animateVote(dx > 0, false);
+                  } else {
+                    setDrag({ x: 0, y: 0 });
+                  }
+                } : undefined}
               >
+                {current && (
+                  <button
+                    type="button"
+                    aria-label={superLikeUsed ? "슈퍼 좋아요 사용 완료" : "슈퍼 좋아요 (세션 1회)"}
+                    disabled={busy || sendingVote || superLikeUsed}
+                    className={"super-like-btn" + (superLikeUsed ? " used" : "") + (isSuperPull ? " active" : "")}
+                    onClick={() => void animateVote(true, true)}
+                  >
+                    <span className="super-star-wrap" aria-hidden="true">
+                      <svg className="super-star-svg" viewBox="0 0 24 24" width="18" height="18">
+                        <path
+                          fill="currentColor"
+                          d="M12 2.4l2.75 5.57 6.15.9-4.45 4.34 1.05 6.12L12 16.44l-5.5 2.89 1.05-6.12-4.45-4.34 6.15-.9L12 2.4z"
+                        />
+                      </svg>
+                      {!superLikeUsed && <span className="super-spark s1" />}
+                      {!superLikeUsed && <span className="super-spark s2" />}
+                    </span>
+                    <span>{superLikeUsed ? "슈퍼 좋아요 사용 완료" : "슈퍼 좋아요"}</span>
+                  </button>
+                )}
                 <MenuImage menu={item} /><h2>{item.name}</h2>
                 {current && (
                   <div className="votes">
-                    <button aria-label="별로예요" disabled={busy || sendingVote} className="vote" onClick={() => void animateVote(false)}><img src={drag < -40 ? dislikeActive : dislikeIcon} alt="" /></button>
-                    <button aria-label="좋아요" disabled={busy || sendingVote} className="vote yes" onClick={() => void animateVote(true)}><img src={drag > 40 ? likeActive : likeIcon} alt="" /></button>
+                    <button aria-label="별로예요" disabled={busy || sendingVote} className="vote" onClick={() => void animateVote(false, false)}><img src={drag.x < -40 && !isSuperPull ? dislikeActive : dislikeIcon} alt="" /></button>
+                    <button aria-label="좋아요" disabled={busy || sendingVote} className="vote yes" onClick={() => void animateVote(true, false)}><img src={drag.x > 40 && !isSuperPull ? likeActive : likeIcon} alt="" /></button>
                   </div>
                 )}
               </div>
             );
           })}
         </div>
-        <p className="swipe-hint">카드를 좌우로 밀어 취향을 알려주세요</p>
+        <p className="swipe-hint">
+          {superLikeUsed
+            ? "카드를 좌우로 밀어 취향을 알려주세요"
+            : "좌우로 밀거나, 위로 올려 슈퍼 좋아요 ★ (1회)"}
+        </p>
         {voteError && <p className="error" role="alert">{voteError}</p>}
-      </>}
+      </>;
+      })()}
       {stage === "wait" && <>
         <h1 className="room-title">친구들을 기다리고 있어요</h1>
         <div className="list-heading"><h3>현재 참여자</h3><span>총 {Math.max(0,(status?.participantCount || 0)-(status?.currentRoundDoneCount || 0))}명 진행 중</span></div>
