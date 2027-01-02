@@ -45,23 +45,119 @@ public class KakaoMapService {
     private static final int FULL_MENU_THRESHOLD = 7;
     private static final int MIN_VERIFIED_COUNT = 3;
 
-    private static final Map<String, String> SEARCH_QUERY_OVERRIDES = Map.of(
-            "중식 볶음밥", "볶음밥",
-            "삼겹살구이", "삼겹살"
+    // request.menuName()을 직접 넘겼을 때 카카오 로컬 검색용으로 변환 (공백 제거 키)
+    private static final Map<String, String> SEARCH_QUERY_OVERRIDES = Map.ofEntries(
+            Map.entry("불고기덮밥", "불고기"),
+            Map.entry("삼겹살구이", "삼겹살"),
+            Map.entry("물냉면", "냉면"),
+            Map.entry("비빔냉면", "냉면"),
+            Map.entry("고등어구이", "생선구이"),
+            Map.entry("잔치국수", "국수"),
+            Map.entry("소갈비살", "소고기"),
+            Map.entry("곱창구이", "곱창"),
+            Map.entry("중식볶음밥", "중국집"),
+            Map.entry("간짜장", "짜장면"),
+            Map.entry("쟁반짜장", "짜장면"),
+            Map.entry("잡채밥", "중국집"),
+            Map.entry("마파두부덮밥", "중국집"),
+            Map.entry("깐풍기", "중국집"),
+            Map.entry("유린기", "중국집"),
+            Map.entry("칠리새우", "중국집"),
+            Map.entry("군만두", "중국집"),
+            Map.entry("카레라이스", "카레"),
+            Map.entry("부타동", "덮밥"),
+            Map.entry("츠케멘", "라멘"),
+            Map.entry("히레카츠", "돈까스"),
+            Map.entry("카레우동", "카레"),
+            Map.entry("크림파스타", "파스타"),
+            Map.entry("토마토파스타", "파스타"),
+            Map.entry("알리오올리오", "파스타"),
+            Map.entry("로제파스타", "파스타"),
+            Map.entry("봉골레파스타", "파스타"),
+            Map.entry("라자냐", "파스타"),
+            Map.entry("뇨끼", "파스타"),
+            Map.entry("치킨버거", "버거"),
+            Map.entry("브런치플래터", "브런치"),
+            Map.entry("시저샐러드", "샐러드"),
+            Map.entry("바베큐폭립", "패밀리레스토랑"),
+            Map.entry("라면", "분식"),
+            Map.entry("쫄면", "분식"),
+            Map.entry("순대", "분식"),
+            Map.entry("치즈돈까스", "돈까스"),
+            Map.entry("로제떡볶이", "떡볶이"),
+            Map.entry("라볶이", "떡볶이"),
+            Map.entry("참치김밥", "김밥"),
+            Map.entry("돈까스김밥", "김밥"),
+            Map.entry("튀김모둠", "분식"),
+            Map.entry("어묵탕", "분식"),
+            Map.entry("비빔국수", "국수"),
+            Map.entry("김치볶음밥", "분식"),
+            Map.entry("치킨마요덮밥", "덮밥"),
+            Map.entry("만두국", "만두")
     );
 
-    // 메뉴판 텍스트 매칭 전용 동의어 (업종명 제외)
-    private static final Map<String, List<String>> MENU_ITEM_SYNONYMS = Map.of(
-            "돈까스", List.of("돈까스", "돈카츠", "카츠", "가스"),
-            "가츠동", List.of("가츠동", "카츠동", "돈부리"),
-            "삼겹살구이", List.of("삼겹살", "오겹살"),
-            "중식 볶음밥", List.of("볶음밥", "새우볶음밥", "게살볶음밥"),
-            "불고기덮밥", List.of("불고기덮밥", "불고기"),
-            "크림파스타", List.of("크림파스타", "까르보나라", "알프레도", "투움바", "크림"),
-            "토마토파스타", List.of("토마토파스타", "볼로네제", "아라비아따", "뽀모도로", "토마토"),
-            "수제버거", List.of("버거", "햄버거"),
-            "물냉면", List.of("물냉면", "냉면"),
-            "로제 떡볶이", List.of("로제떡볶이", "로제")
+    // 메뉴판 텍스트 검증 전용 동의어 (공백 제거 키, 동일 음식의 표기 변형만 포함)
+    private static final Map<String, List<String>> MENU_ITEM_SYNONYMS = Map.ofEntries(
+            // 한식
+            Map.entry("불고기덮밥", List.of("불고기덮밥", "소불고기덮밥")),
+            Map.entry("순대국밥", List.of("순대국밥", "순대국", "순댓국")),
+            Map.entry("삼겹살구이", List.of("삼겹살", "생삼겹")),
+            Map.entry("물냉면", List.of("물냉면", "물냉")),
+            Map.entry("비빔냉면", List.of("비빔냉면", "비냉")),
+            Map.entry("순두부찌개", List.of("순두부찌개", "순두부")),
+            Map.entry("설렁탕", List.of("설렁탕", "설농탕")),
+            Map.entry("뼈해장국", List.of("뼈해장국", "뼈다귀해장국")),
+            Map.entry("육개장", List.of("육개장", "육계장")),
+            Map.entry("닭볶음탕", List.of("닭볶음탕", "닭도리탕")),
+            Map.entry("고등어구이", List.of("고등어구이", "고등어정식", "자반고등어", "고등어")),
+            Map.entry("소갈비살", List.of("소갈비살", "갈비살", "갈빗살")),
+            Map.entry("곱창구이", List.of("곱창구이", "소곱창", "한우곱창", "곱창")),
+            // 중식
+            Map.entry("짜장면", List.of("짜장면", "자장면", "유니짜장", "옛날짜장")),
+            Map.entry("중식볶음밥", List.of("볶음밥")),
+            Map.entry("마라샹궈", List.of("마라샹궈", "마라상궈")),
+            Map.entry("꿔바로우", List.of("꿔바로우", "꿔바로")),
+            Map.entry("간짜장", List.of("간짜장", "간자장")),
+            Map.entry("쟁반짜장", List.of("쟁반짜장", "쟁반자장")),
+            Map.entry("마파두부덮밥", List.of("마파두부덮밥", "마파두부밥", "마파두부")),
+            // 일식
+            Map.entry("돈까스", List.of("돈까스", "돈가스", "돈카츠", "로스카츠", "등심카츠", "안심카츠", "카츠")),
+            Map.entry("가츠동", List.of("가츠동", "카츠동", "까스동", "돈까스덮밥", "돈가스덮밥")),
+            Map.entry("연어덮밥", List.of("연어덮밥", "사케동")),
+            Map.entry("초밥", List.of("초밥", "스시")),
+            Map.entry("소바", List.of("소바", "모밀", "메밀국수")),
+            Map.entry("카레라이스", List.of("카레라이스", "카레덮밥", "카레", "커리")),
+            Map.entry("규동", List.of("규동", "소고기덮밥")),
+            Map.entry("텐동", List.of("텐동", "튀김덮밥")),
+            Map.entry("부타동", List.of("부타동", "돼지고기덮밥")),
+            Map.entry("마제소바", List.of("마제소바", "마제면")),
+            Map.entry("츠케멘", List.of("츠케멘", "츠케면")),
+            Map.entry("샤브샤브", List.of("샤브샤브", "샤부샤부")),
+            Map.entry("히레카츠", List.of("히레카츠", "히레까스", "히레가스", "안심카츠", "안심돈까스", "안심돈가스")),
+            Map.entry("카레우동", List.of("카레우동", "커리우동")),
+            // 양식
+            Map.entry("크림파스타", List.of("크림파스타", "크림스파게티", "까르보나라", "카르보나라", "알프레도", "투움바")),
+            Map.entry("토마토파스타", List.of("토마토파스타", "토마토스파게티", "볼로네제", "뽀모도로", "포모도로", "아라비아따", "아마트리치아나")),
+            Map.entry("리조또", List.of("리조또", "리조토", "리소토")),
+            Map.entry("수제버거", List.of("수제버거", "버거", "햄버거")),
+            Map.entry("알리오올리오", List.of("알리오올리오", "알리오에올리오", "오일파스타")),
+            Map.entry("로제파스타", List.of("로제파스타", "로제스파게티")),
+            Map.entry("봉골레파스타", List.of("봉골레파스타", "봉골레", "봉골레스파게티")),
+            Map.entry("라자냐", List.of("라자냐", "라자니아")),
+            Map.entry("뇨끼", List.of("뇨끼", "뇨키")),
+            Map.entry("브런치플래터", List.of("브런치플래터", "브런치플레이트", "브런치세트", "브런치")),
+            Map.entry("시저샐러드", List.of("시저샐러드", "씨저샐러드")),
+            Map.entry("바베큐폭립", List.of("바베큐폭립", "바비큐폭립", "폭립", "백립")),
+            // 분식
+            Map.entry("떡볶이", List.of("떡볶이", "떡복이")),
+            Map.entry("오므라이스", List.of("오므라이스", "오무라이스")),
+            Map.entry("치즈돈까스", List.of("치즈돈까스", "치즈돈가스", "치즈카츠", "치즈돈카츠")),
+            Map.entry("로제떡볶이", List.of("로제떡볶이", "로제떡복이")),
+            Map.entry("돈까스김밥", List.of("돈까스김밥", "돈가스김밥", "돈카츠김밥")),
+            Map.entry("튀김모둠", List.of("튀김모둠", "모둠튀김", "모듬튀김", "튀김모듬")),
+            Map.entry("어묵탕", List.of("어묵탕", "오뎅탕")),
+            Map.entry("치킨마요덮밥", List.of("치킨마요덮밥", "치킨마요")),
+            Map.entry("만두국", List.of("만두국", "만둣국"))
     );
 
     private final GroupSessionRepository groupSessionRepository;
@@ -144,7 +240,7 @@ public class KakaoMapService {
         }
 
         String sort = normalizeSort(request.sort());
-        String menuName = resolveMenuName(sessionId, request.menuName());
+        ResolvedMenuTarget target = resolveMenuTarget(sessionId, request.menuName());
 
         ResolvedLocation origin;
         if (hasCoords) {
@@ -160,11 +256,11 @@ public class KakaoMapService {
             origin = resolveLocation(request.location().trim());
         }
 
-        List<RestaurantItem> restaurants = fetchNearbyRestaurants(menuName, origin, radius, sort);
+        List<RestaurantItem> restaurants = fetchNearbyRestaurants(target.menuName(), target.searchQuery(), origin, radius, sort);
 
         return new RestaurantSearchResponse(
                 sessionId,
-                menuName,
+                target.menuName(),
                 radius,
                 sort,
                 origin,
@@ -175,11 +271,11 @@ public class KakaoMapService {
 
     private List<RestaurantItem> fetchNearbyRestaurants(
             String menuName,
+            String searchQuery,
             ResolvedLocation origin,
             int radius,
             String sort
     ) {
-        String searchQuery = SEARCH_QUERY_OVERRIDES.getOrDefault(menuName, menuName);
 
         KakaoKeywordResponse response = callKakaoKeyword(
                 searchQuery,
@@ -208,7 +304,7 @@ public class KakaoMapService {
 
             List<String> matchedMenus = (detail == null)
                     ? List.of()
-                    : findMatchedMenus(detail.getMenuList(), menuName, searchQuery);
+                    : findMatchedMenus(detail.getMenuList(), menuName);
             boolean verified = !matchedMenus.isEmpty();
 
             RestaurantItem item = new RestaurantItem(
@@ -397,15 +493,15 @@ public class KakaoMapService {
         return null;
     }
 
-    private List<String> findMatchedMenus(List<String> storeMenus, String menuName, String searchQuery) {
+    private List<String> findMatchedMenus(List<String> storeMenus, String menuName) {
         if (storeMenus == null || storeMenus.isEmpty()) {
             return List.of();
         }
 
+        String normKey = normalizeText(menuName);
         Set<String> patterns = new LinkedHashSet<>();
-        patterns.add(normalizeText(menuName));
-        patterns.add(normalizeText(searchQuery));
-        for (String syn : MENU_ITEM_SYNONYMS.getOrDefault(menuName, List.of())) {
+        patterns.add(normKey);
+        for (String syn : MENU_ITEM_SYNONYMS.getOrDefault(normKey, List.of())) {
             patterns.add(normalizeText(syn));
         }
 
@@ -494,21 +590,29 @@ public class KakaoMapService {
         return sort;
     }
 
-    private String resolveMenuName(String sessionId, String requestedMenuName) {
+    private ResolvedMenuTarget resolveMenuTarget(String sessionId, String requestedMenuName) {
         if (requestedMenuName != null && !requestedMenuName.isBlank()) {
-            return requestedMenuName.trim();
+            String menuName = requestedMenuName.trim();
+            String searchQuery = SEARCH_QUERY_OVERRIDES.getOrDefault(normalizeText(menuName), menuName);
+            return new ResolvedMenuTarget(menuName, searchQuery);
         }
+
         ResultResponse result = sessionService.getResult(sessionId);
-        if (result.searchKeyword() != null && !result.searchKeyword().isBlank()) {
-            return result.searchKeyword();
-        }
         if (result.recommendedMenu() == null || result.recommendedMenu().name() == null) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
                     "추천된 최종 메뉴가 없습니다. menuName을 직접 지정해 주세요."
             );
         }
-        return result.recommendedMenu().name();
+
+        String menuName = result.recommendedMenu().name().trim();
+        String searchQuery = (result.searchKeyword() != null && !result.searchKeyword().isBlank())
+                ? result.searchKeyword().trim()
+                : SEARCH_QUERY_OVERRIDES.getOrDefault(normalizeText(menuName), menuName);
+        return new ResolvedMenuTarget(menuName, searchQuery);
+    }
+
+    private record ResolvedMenuTarget(String menuName, String searchQuery) {
     }
 
     private ResolvedLocation resolveLocation(String locationQuery) {
