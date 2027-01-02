@@ -108,10 +108,11 @@ class TastePersonaTests {
         CardsResponse groupR1 = sessionService.getCards(group.sessionId(), 1);
         System.out.println("[PERSONA] 그룹(A+B+C) 1라운드: " + formatCards(groupR1.cards()));
 
-        // 1라운드에서 전원이 양식·비매운맛만 좋아요 -> 2라운드 오늘 기분 반영 확인
+        // 1라운드에서 A·B만 양식·비매운맛 좋아요(C는 X로 1라운드 만장일치 조기종료 방지) -> 2라운드 오늘 기분 반영 확인
         for (JoinResponse member : List.of(jA, jB, jC)) {
+            boolean allowLike = !member.participantId().equals(jC.participantId());
             List<SwipeItem> items = groupR1.cards().stream()
-                    .map(c -> new SwipeItem(c.id(), !c.tastes().contains("매운맛") && "양식".equals(c.category())))
+                    .map(c -> new SwipeItem(c.id(), allowLike && !c.tastes().contains("매운맛") && "양식".equals(c.category())))
                     .toList();
             sessionService.submitSwipes(group.sessionId(),
                     new SwipeBatchRequest(member.participantId(), member.actionToken(), 1, items));

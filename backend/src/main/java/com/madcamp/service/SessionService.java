@@ -291,17 +291,31 @@ public class SessionService {
                 .stream()
                 .collect(Collectors.toMap(SwipeResponse::getMenuId, r -> r, (a, b) -> b));
 
+        Long existingSuperMenuId = existingByMenu.values().stream()
+                .filter(SwipeResponse::isSuperLiked)
+                .map(SwipeResponse::getMenuId)
+                .findFirst()
+                .orElse(null);
+
         int savedCount = 0;
         for (SwipeItem item : request.responses()) {
             if (item == null || item.menuId() == null || !validMenuIds.contains(item.menuId())) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "현재 라운드 카드에 없는 menuId입니다: " + (item == null ? null : item.menuId()));
             }
+            boolean superLiked = item.isSuperLiked();
+            boolean liked = item.liked() || superLiked;
+            if (superLiked) {
+                if (existingSuperMenuId != null && !existingSuperMenuId.equals(item.menuId())) {
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "슈퍼 좋아요는 세션당 1번만 사용할 수 있어요.");
+                }
+                existingSuperMenuId = item.menuId();
+            }
             SwipeResponse existing = existingByMenu.get(item.menuId());
             if (existing != null) {
-                existing.updateLiked(round, item.liked());
+                existing.updateLiked(round, liked, superLiked);
                 swipeResponseRepository.save(existing);
             } else {
-                SwipeResponse created = new SwipeResponse(sessionId, participantId, item.menuId(), round, item.liked());
+                SwipeResponse created = new SwipeResponse(sessionId, participantId, item.menuId(), round, liked, superLiked);
                 swipeResponseRepository.save(created);
                 existingByMenu.put(item.menuId(), created);
             }
@@ -521,6 +535,7 @@ public class SessionService {
 
         List<Long> likedIds = swipeResponseRepository.findBySessionId(sessionId).stream()
                 .filter(SwipeResponse::isLiked)
+                .sorted(Comparator.comparing(SwipeResponse::isSuperLiked).reversed())
                 .map(SwipeResponse::getMenuId)
                 .distinct()
                 .toList();
@@ -974,7 +989,7 @@ public class SessionService {
         for (SwipeResponse r : responses) {
             Menu menu = allMenuMap.get(r.getMenuId());
             if (menu == null) continue;
-            double delta = r.isLiked() ? 2.0 : -exploreDislikePenalty.getOrDefault(r.getParticipantId(), 1.0);
+            double delta = r.isSuperLiked() ? 4.5 : (r.isLiked() ? 2.0 : -exploreDislikePenalty.getOrDefault(r.getParticipantId(), 1.0));
             for (String feature : extractFeatures(menu)) {
                 rawScores.merge(feature, delta, Double::sum);
             }
@@ -1112,14 +1127,21 @@ public class SessionService {
         Map<Long, List<SwipeResponse>> byMenu = responses.stream()
                 .collect(Collectors.groupingBy(SwipeResponse::getMenuId));
 
+        int respondedCount = respondedParticipants.size();
+        int totalParticipants = participants.size();
         List<MenuScore> scored = new ArrayList<>();
         for (Menu menu : exposedMenus) {
             List<SwipeResponse> menuResponses = byMenu.getOrDefault(menu.getId(), List.of());
             double score = 0.0;
             int likeCount = 0;
             int dislikeCount = 0;
+            int superLikeCount = 0;
             for (SwipeResponse r : menuResponses) {
-                if (r.isLiked()) {
+                if (r.isSuperLiked()) {
+                    score += 3.0;
+                    likeCount++;
+                    superLikeCount++;
+                } else if (r.isLiked()) {
                     score += 1.0;
                     likeCount++;
                 } else {
@@ -1131,17 +1153,16 @@ public class SessionService {
             for (String f : extractFeatures(menu)) {
                 tagAffinity += featureScore.getOrDefault(f, 0.0);
             }
-            scored.add(new MenuScore(menu, score, likeCount, dislikeCount, tagAffinity));
+            scored.add(new MenuScore(menu, score, likeCount, dislikeCount, superLikeCount, tagAffinity));
         }
 
         scored.sort(Comparator
-                .comparingDouble(MenuScore::score).reversed()
+                .comparing((MenuScore ms) -> respondedCount > 0 && ms.likeCount == totalParticipants && ms.dislikeCount == 0).reversed()
+                .thenComparing(Comparator.comparingDouble(MenuScore::score).reversed())
                 .thenComparingInt(MenuScore::dislikeCount)
+                .thenComparing(Comparator.comparingInt(MenuScore::superLikeCount).reversed())
                 .thenComparing(Comparator.comparingInt(MenuScore::likeCount).reversed())
                 .thenComparing(Comparator.comparingDouble(MenuScore::tagAffinity).reversed()));
-
- 
-        int respondedCount = respondedParticipants.size();
         MenuScore top = scored.get(0);
         List<SelectedCard> alternatives = scored.stream()
                 .skip(1)
@@ -1155,9 +1176,16 @@ public class SessionService {
 
         // Case A: 전원 만장일치
         if (isUnanimous) {
-            String reason = (respondedCount <= 1)
-                    ? "'" + top.menu.getName() + "'에 좋아요를 눌렀습니다."
-                    : "참여자 전원(" + respondedCount + "명)이 '" + top.menu.getName() + "'에 좋아요를 눌렀습니다.";
+            String reason;
+            if (respondedCount <= 1) {
+                reason = top.superLikeCount > 0
+                        ? "슈퍼 좋아요를 누른 '" + top.menu.getName() + "'을(를) 최우선으로 추천합니다."
+                        : "'" + top.menu.getName() + "'에 좋아요를 눌렀습니다.";
+            } else {
+                reason = top.superLikeCount > 0
+                        ? "참여자 전원(" + respondedCount + "명)이 좋아요(슈퍼 좋아요 포함)를 누른 '" + top.menu.getName() + "'을(를) 추천합니다."
+                        : "참여자 전원(" + respondedCount + "명)이 '" + top.menu.getName() + "'에 좋아요를 눌렀습니다.";
+            }
             return new EvaluationOutcome(
                     "UNANIMOUS",
                     reason,
@@ -1200,10 +1228,15 @@ public class SessionService {
         // Case C: 단일 최고점 메뉴 폴백
         String reason = (respondedCount <= 1)
                 ? "선택하신 취향을 바탕으로 가장 잘 맞는 '" + top.menu.getName() + "'을(를) 추천합니다."
-                : String.format(
-                        "가장 높은 그룹 합의 점수를 받은 '%s' (좋아요 %d / 싫어요 %d)을(를) 추천합니다.",
-                        top.menu.getName(), top.likeCount, top.dislikeCount
-                );
+                : (top.superLikeCount > 0
+                        ? String.format(
+                                "슈퍼 좋아요를 포함해 가장 높은 그룹 합의 점수를 받은 '%s' (좋아요 %d / 싫어요 %d)을(를) 추천합니다.",
+                                top.menu.getName(), top.likeCount, top.dislikeCount
+                        )
+                        : String.format(
+                                "가장 높은 그룹 합의 점수를 받은 '%s' (좋아요 %d / 싫어요 %d)을(를) 추천합니다.",
+                                top.menu.getName(), top.likeCount, top.dislikeCount
+                        ));
         return new EvaluationOutcome(
                 "COMPROMISE",
                 reason,
@@ -1336,10 +1369,14 @@ public class SessionService {
         }
 
         Map<String, Map<Integer, Long>> countsByParticipantAndRound = new HashMap<>();
+        Set<String> superLikedParticipants = new HashSet<>();
         for (SwipeResponse r : allResponses) {
             countsByParticipantAndRound
                     .computeIfAbsent(r.getParticipantId(), k -> new HashMap<>())
                     .merge(r.getRound(), 1L, Long::sum);
+            if (r.isSuperLiked()) {
+                superLikedParticipants.add(r.getParticipantId());
+            }
         }
 
         int currentRoundDoneCount = 0;
@@ -1369,7 +1406,8 @@ public class SessionService {
                     r2Done,
                     r3Done,
                     currentDone,
-                    p.getAgreedProposalId()
+                    p.getAgreedProposalId(),
+                    superLikedParticipants.contains(p.getParticipantId())
             ));
         }
 
@@ -1523,7 +1561,7 @@ public class SessionService {
     private record SelectedCard(Menu menu, String reason) {
     }
 
-    private record MenuScore(Menu menu, double score, int likeCount, int dislikeCount, double tagAffinity) {
+    private record MenuScore(Menu menu, double score, int likeCount, int dislikeCount, int superLikeCount, double tagAffinity) {
     }
 
     private record VenueMatch(String venueType, String searchKeyword, List<String> matchedMenuNames, int matchedParticipants, int totalLikedParticipants) {

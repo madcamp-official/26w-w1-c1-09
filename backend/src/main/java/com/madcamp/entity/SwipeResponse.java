@@ -38,21 +38,38 @@ public class SwipeResponse {
     @Column(nullable = false)
     private boolean liked;
 
+    @Column(name = "super_liked")
+    private Boolean superLiked;
+
     @Column(nullable = false)
     private LocalDateTime respondedAt;
 
     public SwipeResponse(String sessionId, String participantId, Long menuId, int round, boolean liked) {
+        this(sessionId, participantId, menuId, round, liked, false);
+    }
+
+    public SwipeResponse(String sessionId, String participantId, Long menuId, int round, boolean liked, boolean superLiked) {
         this.sessionId = sessionId;
         this.participantId = participantId;
         this.menuId = menuId;
         this.round = round;
-        this.liked = liked;
+        this.liked = liked || superLiked;
+        this.superLiked = superLiked;
         this.respondedAt = LocalDateTime.now();
     }
 
+    public boolean isSuperLiked() {
+        return liked && Boolean.TRUE.equals(superLiked);
+    }
+
     public void updateLiked(int round, boolean liked) {
+        updateLiked(round, liked, false);
+    }
+
+    public void updateLiked(int round, boolean liked, boolean superLiked) {
         this.round = round;
-        this.liked = liked;
+        this.liked = liked || superLiked;
+        this.superLiked = superLiked;
         this.respondedAt = LocalDateTime.now();
     }
 }

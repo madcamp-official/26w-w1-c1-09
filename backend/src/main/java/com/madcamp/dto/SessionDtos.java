@@ -52,8 +52,22 @@ public final class SessionDtos {
             boolean round2Done,
             boolean round3Done,
             boolean currentRoundDone,
-            Long agreedProposalId
+            Long agreedProposalId,
+            boolean superLikeUsed
     ) {
+        public ParticipantSummary(
+                String participantId,
+                String nickname,
+                List<String> allergens,
+                boolean isHost,
+                boolean round1Done,
+                boolean round2Done,
+                boolean round3Done,
+                boolean currentRoundDone,
+                Long agreedProposalId
+        ) {
+            this(participantId, nickname, allergens, isHost, round1Done, round2Done, round3Done, currentRoundDone, agreedProposalId, false);
+        }
     }
 
     public record SessionStatusResponse(
@@ -103,8 +117,16 @@ public final class SessionDtos {
 
     public record SwipeItem(
             Long menuId,
-            boolean liked
+            boolean liked,
+            Boolean superLiked
     ) {
+        public SwipeItem(Long menuId, boolean liked) {
+            this(menuId, liked, false);
+        }
+
+        public boolean isSuperLiked() {
+            return Boolean.TRUE.equals(superLiked);
+        }
     }
 
     public record SwipeBatchRequest(
