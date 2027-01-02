@@ -117,18 +117,37 @@ function App() {
   const roomRef = useRef(room);
   const identityRef = useRef<Identity | null>(identity);
   const backPressAt = useRef(0);
+  const entryHasGesture = useRef(false);
+  const ignoringPop = useRef(false);
   stageRef.current = stage;
   modeRef.current = mode;
   roomRef.current = room;
   identityRef.current = identity;
+
+  function pushDepth() {
+    const depth = Number(window.history.state?.picknicDepth || 0);
+    window.history.pushState({ picknicDepth: depth + 1 }, "", window.location.href);
+    entryHasGesture.current = false;
+  }
+
+  function unwindHistory() {
+    const depth = Number(window.history.state?.picknicDepth || 0);
+    if (depth > 0) {
+      ignoringPop.current = true;
+      window.history.go(-depth);
+      window.setTimeout(() => {
+        ignoringPop.current = false;
+      }, 500);
+    }
+  }
 
   function go(next: Stage) {
     setError("");
     setCopied("");
     setBackNotice("");
     backPressAt.current = 0;
-    if (next !== "home" && !window.history.state?.picknicGuard) {
-      window.history.pushState({ picknicGuard: true }, "", window.location.href);
+    if (next !== "home" && entryHasGesture.current) {
+      pushDepth();
     }
     setStage(next);
   }
@@ -146,7 +165,7 @@ function App() {
       setBusy(false);
     }
   }
-  function home() {
+  function home(unwind?: unknown) {
     clearLastRoom();
     backPressAt.current = 0;
     setBackNotice("");
@@ -168,6 +187,7 @@ function App() {
     setDistanceChoice(null);
     setPollError("");
     go("home");
+    if (unwind !== false) unwindHistory();
   }
   function storeIdentity(
     data: Identity,
@@ -209,7 +229,7 @@ function App() {
     setAllergens((v) => (v.includes(a) ? v.filter((x) => x !== a) : [...v, a]));
   }
   async function newSession(selectedMode: "solo" | "group") {
-    home();
+    home(false);
     setMode(selectedMode);
     setNickname("");
     setAllergens([]);
@@ -417,7 +437,31 @@ function App() {
   }, []);
 
   useEffect(() => {
+    const markGesture = () => {
+      entryHasGesture.current = true;
+      const cur = stageRef.current;
+      const guarded = !["home", "group-choice", "join-code", "taste", "join", "allergy", "location", "distance"].includes(cur);
+      const depth = Number(window.history.state?.picknicDepth || 0);
+      if (guarded && depth < 2) {
+        pushDepth();
+      }
+    };
+    window.addEventListener("pointerup", markGesture, true);
+    window.addEventListener("keydown", markGesture, true);
+    return () => {
+      window.removeEventListener("pointerup", markGesture, true);
+      window.removeEventListener("keydown", markGesture, true);
+    };
+  }, []);
+
+  useEffect(() => {
     const onPopState = () => {
+      entryHasGesture.current = false;
+      if (ignoringPop.current) {
+        ignoringPop.current = false;
+        setRoomUrl("");
+        return;
+      }
       const cur = stageRef.current;
       if (cur === "home") return;
 
@@ -438,24 +482,22 @@ function App() {
 
       const prev = setupBack[cur];
       if (prev) {
-        if (prev !== "home") {
-          window.history.pushState({ picknicGuard: true }, "", window.location.href);
-        }
         setError("");
         setCopied("");
         setStage(prev);
+        if (prev === "home") unwindHistory();
         return;
       }
 
+      const newDepth = Number(window.history.state?.picknicDepth || 0);
       const now = Date.now();
-      if (now - backPressAt.current < 2200) {
+      if (now - backPressAt.current < 2200 || newDepth === 0) {
         backPressAt.current = 0;
         setBackNotice("");
-        home();
+        home(true);
         return;
       }
       backPressAt.current = now;
-      window.history.pushState({ picknicGuard: true }, "", window.location.href);
       setBackNotice("한 번 더 뒤로가기를 누르면 홈으로 이동해요.");
     };
     window.addEventListener("popstate", onPopState);
