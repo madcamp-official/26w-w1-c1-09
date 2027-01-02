@@ -36,6 +36,7 @@ import dislikeActive from "./assets/dislike-active.svg";
 import likeActive from "./assets/like-active.svg";
 import locationIcon from "./assets/33-868-imgIconCurrentLocation.svg";
 import { TasteTest } from "./TasteTest";
+import { QrInvite } from "./QrInvite";
 import "./App.css";
 
 type Stage =
@@ -855,15 +856,25 @@ function App() {
         {backHome}
         <h1 className="room-title">친구를 초대하세요!</h1>
         <div className="code-grid" aria-label={"방 코드 " + displayCode}>
-        {displayCode.split("").map((letter, i) => <span key={i}>{letter}</span>)}
-      </div>
-      <Button
-        variant="blue-outline"
-        disabled={!displayCode}
-        onClick={() => void copy(displayCode, "방 코드")}
-      >
-        방 코드 복사하기
-      </Button>
+          {displayCode.split("").map((letter, i) => <span key={i}>{letter}</span>)}
+        </div>
+        {displayCode && <QrInvite code={displayCode} url={roomUrl(displayCode)} />}
+        <div className="invite-actions">
+          <Button
+            variant="blue-outline"
+            disabled={!displayCode}
+            onClick={() => void copy(displayCode, "방 코드")}
+          >
+            코드 복사
+          </Button>
+          <Button
+            variant="blue-outline"
+            disabled={!displayCode}
+            onClick={() => void copy(roomUrl(displayCode), "초대 링크")}
+          >
+            링크 복사
+          </Button>
+        </div>
         {copied && <p className="muted small center" role="status">{copied}</p>}
         <div className="list-heading"><h3>함께할 친구들</h3><span>총 {status?.participantCount ?? 0}명 참여 중</span></div>
         <div className="row-list">{status?.participants.map(p => <div className={"row member " + (p.isHost ? "host" : "")} key={p.participantId}>
@@ -1035,7 +1046,62 @@ function App() {
         </article>
         <div className="actions">
           <p className="small center">영업 여부, 메뉴, 알레르기 정보는 방문 전 확인해주세요</p>
-          <a className="button map-link" href={selectedRestaurant.placeUrl} target="_blank" rel="noreferrer">카카오맵에서 보기</a>
+          <a
+            className="button map-link"
+            href={
+              selectedRestaurant.lat && selectedRestaurant.lng
+                ? `https://map.kakao.com/link/to/${encodeURIComponent(selectedRestaurant.name)},${selectedRestaurant.lat},${selectedRestaurant.lng}`
+                : selectedRestaurant.placeUrl
+            }
+            target="_blank"
+            rel="noreferrer"
+          >
+            카카오맵 길찾기
+          </a>
+          <div className="result-sub-actions">
+            <a
+              className="button secondary"
+              href={selectedRestaurant.placeUrl}
+              target="_blank"
+              rel="noreferrer"
+            >
+              식당 상세 보기
+            </a>
+            <button
+              type="button"
+              className="button secondary"
+              onClick={() => {
+                const addr = selectedRestaurant.roadAddress || selectedRestaurant.address;
+                const lines = [
+                  "[Picknic] 오늘의 추천 음식점",
+                  `${selectedRestaurant.name}${displayMenu ? ` (${displayMenu})` : ""}`,
+                  addr ? `주소: ${addr}` : "",
+                  selectedRestaurant.distanceMeters != null
+                    ? `거리: 약 ${selectedRestaurant.distanceMeters}m`
+                    : "",
+                ].filter(Boolean);
+                const shareText = lines.join("\n");
+                const url = selectedRestaurant.placeUrl;
+                if (typeof navigator.share === "function") {
+                  void navigator
+                    .share({
+                      title: `[Picknic] ${selectedRestaurant.name}`,
+                      text: shareText,
+                      url,
+                    })
+                    .catch((e: unknown) => {
+                      if (e instanceof Error && e.name === "AbortError") return;
+                      void copy(`${shareText}\n${url}`, "추천 결과");
+                    });
+                } else {
+                  void copy(`${shareText}\n${url}`, "추천 결과");
+                }
+              }}
+            >
+              결과 공유하기
+            </button>
+          </div>
+          {copied && <p className="muted small center" role="status">{copied}</p>}
           {restaurantResult && restaurantResult.restaurants.length > 1 && <button className="link center" onClick={() => setRestaurantIndex(i => (i+1)%restaurantResult.restaurants.length)}>다른 음식점 보기</button>}
           <button className="link center" onClick={home}>홈으로 돌아가기</button>
         </div>
