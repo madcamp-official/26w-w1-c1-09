@@ -41,6 +41,7 @@ public class TasteService {
     private static final List<String> CATEGORIES = List.of("한식", "중식", "일식", "양식", "분식");
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private static final int MAX_HISTORY_PER_USER = 60;
+    private static final Set<String> HIDDEN_DISPLAY_TAGS = Set.of("기타", "혼합");
 
     private static final Set<String> HIGH_POPULARITY_NAMES = Set.of(
             "김치찌개", "제육볶음", "비빔밥", "불고기덮밥", "된장찌개", "순대국밥", "물냉면",
@@ -69,35 +70,47 @@ public class TasteService {
         }
         Collections.shuffle(allMenus);
 
+        Map<Long, Boolean> latestByMenu = new HashMap<>();
+        if (userKey != null && !userKey.isBlank()) {
+            for (UserTasteSwipe sw : tasteSwipeRepository.findByUserKeyOrderByCreatedAtDesc(userKey.trim())) {
+                latestByMenu.putIfAbsent(sw.getMenuId(), sw.isLiked());
+            }
+        }
+        List<Menu> unseen = allMenus.stream().filter(m -> !latestByMenu.containsKey(m.getId())).toList();
+        List<Menu> likedPrev = allMenus.stream().filter(m -> Boolean.TRUE.equals(latestByMenu.get(m.getId()))).toList();
+        List<Menu> dislikedPrev = allMenus.stream().filter(m -> Boolean.FALSE.equals(latestByMenu.get(m.getId()))).toList();
+
         List<Menu> picked = new ArrayList<>();
         Set<Long> usedIds = new HashSet<>();
         Set<String> coveredFeatures = new HashSet<>();
         int targetCount = Math.min(TASTE_TEST_CARD_COUNT, allMenus.size());
 
-        for (int pass = 0; pass < 3 && picked.size() < targetCount; pass++) {
-            for (String category : CATEGORIES) {
-                if (picked.size() >= targetCount) break;
-                Optional<Menu> best = allMenus.stream()
-                        .filter(m -> !usedIds.contains(m.getId()) && category.equals(m.getCategory()))
-                        .max(Comparator.comparingInt(m -> countNewFeatures(m, coveredFeatures)));
-                if (best.isPresent()) {
-                    Menu m = best.get();
-                    picked.add(m);
-                    usedIds.add(m.getId());
-                    coveredFeatures.addAll(extractFeatures(m));
+        for (List<Menu> pool : List.of(unseen, likedPrev, dislikedPrev)) {
+            if (picked.size() >= targetCount || pool.isEmpty()) continue;
+            for (int pass = 0; pass < 3 && picked.size() < targetCount; pass++) {
+                for (String category : CATEGORIES) {
+                    if (picked.size() >= targetCount) break;
+                    Optional<Menu> best = pool.stream()
+                            .filter(m -> !usedIds.contains(m.getId()) && category.equals(m.getCategory()))
+                            .max(Comparator.comparingInt(m -> countNewFeatures(m, coveredFeatures)));
+                    if (best.isPresent()) {
+                        Menu m = best.get();
+                        picked.add(m);
+                        usedIds.add(m.getId());
+                        coveredFeatures.addAll(extractFeatures(m));
+                    }
                 }
             }
-        }
-
-        while (picked.size() < targetCount) {
-            Optional<Menu> best = allMenus.stream()
-                    .filter(m -> !usedIds.contains(m.getId()))
-                    .max(Comparator.comparingInt(m -> countNewFeatures(m, coveredFeatures)));
-            if (best.isEmpty()) break;
-            Menu m = best.get();
-            picked.add(m);
-            usedIds.add(m.getId());
-            coveredFeatures.addAll(extractFeatures(m));
+            while (picked.size() < targetCount) {
+                Optional<Menu> best = pool.stream()
+                        .filter(m -> !usedIds.contains(m.getId()))
+                        .max(Comparator.comparingInt(m -> countNewFeatures(m, coveredFeatures)));
+                if (best.isEmpty()) break;
+                Menu m = best.get();
+                picked.add(m);
+                usedIds.add(m.getId());
+                coveredFeatures.addAll(extractFeatures(m));
+            }
         }
 
         List<MenuCardDto> cards = picked.stream()
@@ -165,6 +178,7 @@ public class TasteService {
                 .filter(e -> e.getValue() > 0.15)
                 .sorted(Map.Entry.<String, Double>comparingByValue().reversed())
                 .map(e -> stripPrefix(e.getKey()))
+                .filter(tag -> !tag.isBlank() && !HIDDEN_DISPLAY_TAGS.contains(tag))
                 .distinct()
                 .limit(3)
                 .toList();
@@ -173,6 +187,7 @@ public class TasteService {
                 .filter(e -> e.getValue() < -0.20)
                 .sorted(Map.Entry.comparingByValue())
                 .map(e -> stripPrefix(e.getKey()))
+                .filter(tag -> !tag.isBlank() && !HIDDEN_DISPLAY_TAGS.contains(tag))
                 .distinct()
                 .limit(2)
                 .toList();

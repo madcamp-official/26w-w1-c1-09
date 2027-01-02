@@ -29,3 +29,13 @@ export const swipeKey = (id: Identity, round: number) =>
   "swipes:" + id.sessionId + ":" + id.participantId + ":" + round;
 export const getSwipes = (id: Identity, round: number) =>
   read<Swipe[]>(swipeKey(id, round), []);
+export function getUserKey(): string {
+  const existing = read<string | null>("userKey", null);
+  if (existing) return existing;
+  const created =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : "u-" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+  write("userKey", created);
+  return created;
+}
