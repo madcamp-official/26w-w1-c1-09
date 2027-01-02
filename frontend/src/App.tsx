@@ -651,50 +651,86 @@ function App() {
             <h2>{selectedRestaurant.name}</h2>
             <span>직선 {selectedRestaurant.distanceMeters ?? "-"}m</span>
           </div>
-          <div className="restaurant-badges">
-            {selectedRestaurant.rating != null && (
-              <span className="badge rating">
-                ★ {selectedRestaurant.rating.toFixed(1)}
-                {selectedRestaurant.reviewCount != null ? ` (${selectedRestaurant.reviewCount})` : ""}
-              </span>
-            )}
-            <span className={"badge " + (selectedRestaurant.menuVerified ? "verified" : "unverified")}>
-              {selectedRestaurant.menuVerified ? "메뉴 확인됨" : "메뉴 미확인"}
-            </span>
-            {selectedRestaurant.totalParticipants != null && selectedRestaurant.totalParticipants > 1 && selectedRestaurant.coveredCount != null && (
-              <span className={"badge " + (selectedRestaurant.coveredCount >= selectedRestaurant.totalParticipants ? "verified" : "unverified")}>
-                {selectedRestaurant.coveredCount >= selectedRestaurant.totalParticipants
-                  ? "전원 만족"
-                  : `${selectedRestaurant.coveredCount}/${selectedRestaurant.totalParticipants}명 만족`}
-              </span>
-            )}
-            {selectedRestaurant.totalParticipants != null && selectedRestaurant.totalParticipants > 1 && (
-              <span className={"badge " + (selectedRestaurant.generalist ? "unverified" : "verified")}>
-                {selectedRestaurant.generalist ? "종합식당" : "전문점"}
-              </span>
-            )}
-          </div>
-          {selectedRestaurant.participantMatches && Object.keys(selectedRestaurant.participantMatches).length > 0 ? (
-            <p className="matched-menus">
-              {Object.entries(selectedRestaurant.participantMatches)
-                .map(([who, dish]) => `${who} → ${dish}`)
-                .join(" · ")}
-            </p>
-          ) : (
-            selectedRestaurant.menuVerified && selectedRestaurant.matchedMenus && selectedRestaurant.matchedMenus.length > 0 && (
-              <p className="matched-menus">확인된 메뉴: {selectedRestaurant.matchedMenus.slice(0, 2).join(", ")}</p>
-            )
-          )}
-          <p>
-            {displayMenu} ·{" "}
-            {result?.matchType === "UNANIMOUS"
-              ? result.totalParticipants + "명 모두 좋아요"
-              : result?.matchType === "VENUE_COMPROMISE"
-                ? "각자 메뉴 동시 만족"
-                : "추천"}{" "}
-            · {formatRadius(radius)} 이내
-          </p>
-          <p>{status?.proposal ? "모두 동의한 절충 메뉴를 검색했어요." : result?.reason || "카카오맵 검색 결과"}</p>
+          {(() => {
+            const catParts = (selectedRestaurant.category || "")
+              .split(">")
+              .map((s) => s.trim())
+              .filter((s) => s && s !== "음식점");
+            const actualCategory = catParts[catParts.length - 1] || "";
+            const total = selectedRestaurant.totalParticipants ?? 0;
+            const hasGroupCoverage = total > 1 && selectedRestaurant.coveredCount != null;
+            const covered = selectedRestaurant.coveredCount ?? 0;
+            const isAllCovered = hasGroupCoverage && covered >= total;
+            const isPartialCovered = hasGroupCoverage && covered > 0 && covered < total;
+            const isVenueMode = result?.matchType === "VENUE_COMPROMISE" && !status?.proposal;
+            const matchEntries = selectedRestaurant.participantMatches
+              ? Object.entries(selectedRestaurant.participantMatches)
+              : [];
+
+            const metaTitle = isVenueMode ? (actualCategory || displayMenu) : displayMenu;
+            const metaStatus = result?.matchType === "UNANIMOUS"
+              ? `${result.totalParticipants}명 모두 좋아요`
+              : isVenueMode
+                ? (isAllCovered
+                    ? "전원 메뉴 만족"
+                    : isPartialCovered
+                      ? `${total}명 중 ${covered}명 메뉴 확인`
+                      : "주변 대안 식당")
+                : "추천";
+
+            const reasonText = status?.proposal
+              ? "모두 동의한 절충 메뉴를 검색했어요."
+              : isVenueMode && hasGroupCoverage
+                ? (isAllCovered
+                    ? "참여자 모두가 고른 메뉴를 한 곳에서 즐길 수 있어요."
+                    : isPartialCovered
+                      ? `${matchEntries.length > 0 ? matchEntries.map(([who]) => `${who}님`).join(", ") + " 메뉴가" : "일부 참여자 메뉴가"} 확인된 후보 식당이에요.`
+                      : "조건과 가까운 주변 후보 식당이에요.")
+                : (result?.reason || "카카오맵 검색 결과");
+
+            return (
+              <>
+                <div className="restaurant-badges">
+                  {selectedRestaurant.rating != null && (
+                    <span className="badge rating">
+                      ★ {selectedRestaurant.rating.toFixed(1)}
+                      {selectedRestaurant.reviewCount != null ? ` (${selectedRestaurant.reviewCount})` : ""}
+                    </span>
+                  )}
+                  {actualCategory && (
+                    <span className="badge">{actualCategory}</span>
+                  )}
+                  {hasGroupCoverage && covered > 0 ? (
+                    <span className={"badge " + (isAllCovered ? "verified" : "unverified")}>
+                      {isAllCovered ? "전원 만족" : `${covered}/${total}명 만족`}
+                    </span>
+                  ) : (
+                    <span className={"badge " + (selectedRestaurant.menuVerified ? "verified" : "unverified")}>
+                      {selectedRestaurant.menuVerified ? "메뉴 확인됨" : "메뉴 미확인"}
+                    </span>
+                  )}
+                </div>
+                {matchEntries.length > 0 ? (
+                  <p className="matched-menus">
+                    확인된 메뉴:{" "}
+                    {matchEntries.map(([who, dish]) => `${who}님(${dish})`).join(", ")}
+                  </p>
+                ) : (
+                  selectedRestaurant.menuVerified &&
+                  selectedRestaurant.matchedMenus &&
+                  selectedRestaurant.matchedMenus.length > 0 && (
+                    <p className="matched-menus">
+                      확인된 메뉴: {selectedRestaurant.matchedMenus.slice(0, 2).join(", ")}
+                    </p>
+                  )
+                )}
+                <p>
+                  {metaTitle} · {metaStatus} · {formatRadius(radius)} 이내
+                </p>
+                <p>{reasonText}</p>
+              </>
+            );
+          })()}
           <p>{selectedRestaurant.roadAddress || selectedRestaurant.address}</p>
         </article>
         <div className="actions">
