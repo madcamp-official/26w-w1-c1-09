@@ -494,7 +494,73 @@ public class SessionService {
                 }
             }
         }
-        return kakaoMapService.searchRestaurants(sessionId, request, result);
+        RestaurantSearchResponse primary = kakaoMapService.searchRestaurants(sessionId, request, result);
+        if (result.totalParticipants() == 1 && !hasVerifiedRestaurant(primary)) {
+            RestaurantSearchResponse fallback = findVerifiedSoloFallback(sessionId, request, result, primary);
+            if (fallback != null) {
+                return fallback;
+            }
+        }
+        return primary;
+    }
+
+    private boolean hasVerifiedRestaurant(RestaurantSearchResponse response) {
+        return response != null
+                && response.restaurants() != null
+                && response.restaurants().stream().anyMatch(RestaurantItem::menuVerified);
+    }
+
+    private RestaurantSearchResponse findVerifiedSoloFallback(
+            String sessionId,
+            RestaurantSearchRequest request,
+            ResultResponse result,
+            RestaurantSearchResponse primary
+    ) {
+        String triedName = primary != null && primary.menuName() != null ? primary.menuName().trim() : "";
+        String reqName = request != null && request.menuName() != null ? request.menuName().trim() : "";
+
+        List<Long> likedIds = swipeResponseRepository.findBySessionId(sessionId).stream()
+                .filter(SwipeResponse::isLiked)
+                .map(SwipeResponse::getMenuId)
+                .distinct()
+                .toList();
+        if (likedIds.size() <= 1) {
+            return null;
+        }
+
+        Map<Long, Menu> menuMap = menuRepository.findAllById(likedIds).stream()
+                .collect(Collectors.toMap(Menu::getId, m -> m));
+
+        int checked = 0;
+        for (Long menuId : likedIds) {
+            Menu candidate = menuMap.get(menuId);
+            if (candidate == null || candidate.getName() == null) {
+                continue;
+            }
+            String name = candidate.getName().trim();
+            if (name.isEmpty() || name.equals(triedName) || name.equals(reqName)) {
+                continue;
+            }
+            if (++checked > 3) {
+                break;
+            }
+            RestaurantSearchRequest altReq = new RestaurantSearchRequest(
+                    request != null ? request.location() : null,
+                    request != null ? request.lat() : null,
+                    request != null ? request.lng() : null,
+                    request != null ? request.radiusMeters() : null,
+                    name,
+                    request != null ? request.sort() : null
+            );
+            try {
+                RestaurantSearchResponse alt = kakaoMapService.searchRestaurants(sessionId, altReq, result);
+                if (hasVerifiedRestaurant(alt)) {
+                    return alt;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
     }
 
     private record GroupLikeContext(Map<String, List<String>> likesByParticipant, List<String> searchQueries) {

@@ -499,7 +499,7 @@ function App() {
   const displayMenu =
     result?.matchType === "VENUE_COMPROMISE" && !overrideKeyword
       ? result.recommendedVenueType
-      : chosen?.name || result?.searchKeyword;
+      : restaurantResult?.menuName || chosen?.name || result?.searchKeyword;
   const showError =
     error ||
     (["join", "lobby", "swipe", "wait", "compromise", "no-match"].includes(stage)
