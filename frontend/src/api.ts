@@ -97,6 +97,21 @@ export interface RestaurantResponse {
   restaurants: Restaurant[];
 }
 
+export interface TasteCardsResponse {
+  count: number;
+  cards: MenuCard[];
+}
+export interface TasteProfile {
+  userKey: string;
+  totalSwipes: number;
+  personalized: boolean;
+  tasteType: string;
+  summary: string;
+  topTags: string[];
+  dislikedTags: string[];
+  badgeText: string;
+}
+
 const base = (
   import.meta.env.VITE_API_BASE_URL ||
   (import.meta.env.DEV ? "" : "https://picknic-api.madcamp-kaist.org")
@@ -210,4 +225,12 @@ export const api = {
       sort: "accuracy",
       menuName: menuName || null,
     }),
+  tasteCards: (userKey?: string) =>
+    request<TasteCardsResponse>(
+      "/taste/cards" + (userKey ? "?userKey=" + encodeURIComponent(userKey) : ""),
+    ),
+  tasteSubmit: (userKey: string, responses: Swipe[]) =>
+    request<TasteProfile>("/taste/submit", { userKey, responses }),
+  tasteProfile: (userKey: string) =>
+    request<TasteProfile>("/taste/profile?userKey=" + encodeURIComponent(userKey)),
 };

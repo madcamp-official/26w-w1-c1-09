@@ -11,6 +11,7 @@ import type {
 import {
   getRoom,
   getSwipes,
+  getUserKey,
   saveRoom,
   swipeKey,
   write,
@@ -31,6 +32,7 @@ import likeIcon from "./assets/like.svg";
 import dislikeActive from "./assets/dislike-active.svg";
 import likeActive from "./assets/like-active.svg";
 import locationIcon from "./assets/33-868-imgIconCurrentLocation.svg";
+import { TasteTest } from "./TasteTest";
 import "./App.css";
 
 type Stage =
@@ -48,7 +50,8 @@ type Stage =
   | "no-match"
   | "searching"
   | "result"
-  | "empty";
+  | "empty"
+  | "taste";
 const getCode = () =>
   (new URLSearchParams(location.search).get("room") || "").trim().toUpperCase();
 const firstCode = getCode();
@@ -219,6 +222,7 @@ function App() {
       participantId: identity?.participantId,
       nickname: name,
       allergens: allRestrictions(),
+      userKey: getUserKey(),
     });
     const nextStatus = await api.status(sid);
     storeIdentity(data, mode, locationQuery, radius, nextStatus.inviteCode ?? code);
@@ -428,7 +432,7 @@ function App() {
       await search(distance, overrideKeyword || result.searchKeyword, chosen);
     } else {
       const created = await api.create();
-      const data = await api.join(created.sessionId, { nickname: nickname || "나", allergens: allRestrictions() });
+      const data = await api.join(created.sessionId, { nickname: nickname || "나", allergens: allRestrictions(), userKey: getUserKey() });
       setMode("solo");
       storeIdentity(data, "solo", locationQuery, distance, created.inviteCode);
       await search(distance, chosen?.searchKeyword, chosen, created.sessionId);
@@ -487,8 +491,10 @@ function App() {
         <div className="actions">
           <Button onClick={() => go("group-choice")}>그룹으로 정하기</Button>
           <Button variant="secondary" onClick={startSolo}>혼자 추천받기</Button>
+          <Button variant="secondary" onClick={() => go("taste")}>내 취향 테스트하기</Button>
         </div>
       </>}
+      {stage === "taste" && <TasteTest onClose={home} />}
       {stage === "join-code" && (
         <>
           {backHome}
