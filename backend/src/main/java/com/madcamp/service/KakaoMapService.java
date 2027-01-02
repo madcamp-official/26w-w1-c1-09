@@ -6,7 +6,12 @@ import com.madcamp.dto.RestaurantDtos.RestaurantSearchRequest;
 import com.madcamp.dto.RestaurantDtos.RestaurantSearchResponse;
 import com.madcamp.dto.SessionDtos.ResultResponse;
 import com.madcamp.entity.GroupSession;
+import com.madcamp.entity.PlaceDetailCache;
 import com.madcamp.repository.GroupSessionRepository;
+import com.madcamp.repository.PlaceDetailCacheRepository;
+import jakarta.annotation.PreDestroy;
+import tools.jackson.databind.JsonNode;
+
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -18,11 +23,16 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 @Service
 public class KakaoMapService {
@@ -31,46 +41,68 @@ public class KakaoMapService {
     private static final int MIN_RADIUS_METERS = 100;
     private static final int MAX_RADIUS_METERS = 20000;
     private static final int MAX_RESULTS = 15;
+    private static final long CACHE_TTL_DAYS = 7;
+    private static final int FULL_MENU_THRESHOLD = 7;
+    private static final int MIN_VERIFIED_COUNT = 3;
 
     private static final Map<String, String> SEARCH_QUERY_OVERRIDES = Map.of(
             "중식 볶음밥", "볶음밥",
             "삼겹살구이", "삼겹살"
     );
 
-    private static final Map<String, List<String>> MENU_KEYWORDS = Map.of(
-            "돈까스", List.of("돈까스", "돈카츠", "카츠"),
-            "가츠동", List.of("가츠동", "카츠동", "돈부리", "덮밥"),
-            "삼겹살구이", List.of("삼겹살", "육류", "고기"),
-            "중식 볶음밥", List.of("볶음밥", "중식", "중국"),
-            "불고기덮밥", List.of("불고기", "덮밥"),
-            "크림파스타", List.of("파스타", "이탈리안"),
-            "토마토파스타", List.of("파스타", "이탈리안"),
-            "수제버거", List.of("수제버거", "버거", "햄버거"),
-            "물냉면", List.of("물냉면", "냉면")
+    // 메뉴판 텍스트 매칭 전용 동의어 (업종명 제외)
+    private static final Map<String, List<String>> MENU_ITEM_SYNONYMS = Map.of(
+            "돈까스", List.of("돈까스", "돈카츠", "카츠", "가스"),
+            "가츠동", List.of("가츠동", "카츠동", "돈부리"),
+            "삼겹살구이", List.of("삼겹살", "오겹살"),
+            "중식 볶음밥", List.of("볶음밥", "새우볶음밥", "게살볶음밥"),
+            "불고기덮밥", List.of("불고기덮밥", "불고기"),
+            "크림파스타", List.of("크림파스타", "까르보나라", "알프레도", "투움바", "크림"),
+            "토마토파스타", List.of("토마토파스타", "볼로네제", "아라비아따", "뽀모도로", "토마토"),
+            "수제버거", List.of("버거", "햄버거"),
+            "물냉면", List.of("물냉면", "냉면"),
+            "로제 떡볶이", List.of("로제떡볶이", "로제")
     );
 
     private final GroupSessionRepository groupSessionRepository;
+    private final PlaceDetailCacheRepository placeDetailCacheRepository;
     private final SessionService sessionService;
     private final String kakaoRestApiKey;
     private final RestClient restClient;
+    private final RestClient panelRestClient;
+    private final ExecutorService panelExecutor = Executors.newFixedThreadPool(8);
 
     public KakaoMapService(
             GroupSessionRepository groupSessionRepository,
+            PlaceDetailCacheRepository placeDetailCacheRepository,
             SessionService sessionService,
             @Value("${kakao.rest-api-key:}") String kakaoRestApiKey
     ) {
         this.groupSessionRepository = groupSessionRepository;
+        this.placeDetailCacheRepository = placeDetailCacheRepository;
         this.sessionService = sessionService;
         this.kakaoRestApiKey = (kakaoRestApiKey == null) ? "" : kakaoRestApiKey.trim();
 
-        SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
-        requestFactory.setConnectTimeout(Duration.ofSeconds(5));
-        requestFactory.setReadTimeout(Duration.ofSeconds(5));
-
+        SimpleClientHttpRequestFactory localFactory = new SimpleClientHttpRequestFactory();
+        localFactory.setConnectTimeout(Duration.ofSeconds(5));
+        localFactory.setReadTimeout(Duration.ofSeconds(5));
         this.restClient = RestClient.builder()
                 .baseUrl("https://dapi.kakao.com")
-                .requestFactory(requestFactory)
+                .requestFactory(localFactory)
                 .build();
+
+        SimpleClientHttpRequestFactory panelFactory = new SimpleClientHttpRequestFactory();
+        panelFactory.setConnectTimeout(Duration.ofMillis(1500));
+        panelFactory.setReadTimeout(Duration.ofMillis(2000));
+        this.panelRestClient = RestClient.builder()
+                .baseUrl("https://place-api.map.kakao.com")
+                .requestFactory(panelFactory)
+                .build();
+    }
+
+    @PreDestroy
+    public void shutdownExecutor() {
+        panelExecutor.shutdown();
     }
 
     public RestaurantSearchResponse searchRestaurants(String sessionId, RestaurantSearchRequest request) {
@@ -81,7 +113,7 @@ public class KakaoMapService {
             );
         }
 
-        GroupSession session = groupSessionRepository.findById(sessionId)
+        groupSessionRepository.findById(sessionId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "존재하지 않는 세션입니다: " + sessionId));
 
         if (request == null) {
@@ -127,8 +159,6 @@ public class KakaoMapService {
         } else {
             origin = resolveLocation(request.location().trim());
         }
-        
-
 
         List<RestaurantItem> restaurants = fetchNearbyRestaurants(menuName, origin, radius, sort);
 
@@ -141,6 +171,316 @@ public class KakaoMapService {
                 restaurants.size(),
                 restaurants
         );
+    }
+
+    private List<RestaurantItem> fetchNearbyRestaurants(
+            String menuName,
+            ResolvedLocation origin,
+            int radius,
+            String sort
+    ) {
+        String searchQuery = SEARCH_QUERY_OVERRIDES.getOrDefault(menuName, menuName);
+
+        KakaoKeywordResponse response = callKakaoKeyword(
+                searchQuery,
+                "FD6",
+                String.valueOf(origin.lng()),
+                String.valueOf(origin.lat()),
+                radius,
+                sort
+        );
+
+        if (response == null || response.documents() == null || response.documents().isEmpty()) {
+            return List.of();
+        }
+
+        List<KakaoKeywordDoc> docs = response.documents();
+        List<String> placeIds = docs.stream().map(d -> safe(d.id())).filter(this::isNotBlank).toList();
+        Map<String, PlaceDetailCache> detailMap = loadPlaceDetails(placeIds);
+
+        List<RestaurantItem> tier1Verified = new ArrayList<>();
+        List<RestaurantItem> tier2Ambiguous = new ArrayList<>();
+        List<RestaurantItem> tier3Unmatched = new ArrayList<>();
+
+        for (KakaoKeywordDoc doc : docs) {
+            String pid = safe(doc.id());
+            PlaceDetailCache detail = detailMap.get(pid);
+
+            List<String> matchedMenus = (detail == null)
+                    ? List.of()
+                    : findMatchedMenus(detail.getMenuList(), menuName, searchQuery);
+            boolean verified = !matchedMenus.isEmpty();
+
+            RestaurantItem item = new RestaurantItem(
+                    pid,
+                    safe(doc.place_name()),
+                    safe(doc.category_name()),
+                    safe(doc.address_name()),
+                    safe(doc.road_address_name()),
+                    safe(doc.phone()),
+                    parseDistance(doc.distance()),
+                    parseDouble(doc.y(), "위도(y)"),
+                    parseDouble(doc.x(), "경도(x)"),
+                    safe(doc.place_url()),
+                    detail != null ? detail.getRating() : null,
+                    detail != null ? detail.getReviewCount() : null,
+                    verified,
+                    matchedMenus
+            );
+
+            if (verified) {
+                tier1Verified.add(item);
+            } else if (detail == null || detail.getMenuCount() < FULL_MENU_THRESHOLD) {
+                tier2Ambiguous.add(item);
+            } else {
+                tier3Unmatched.add(item);
+            }
+        }
+
+        Comparator<RestaurantItem> comparator = buildComparator(sort);
+        tier1Verified.sort(comparator);
+        tier2Ambiguous.sort(comparator);
+        tier3Unmatched.sort(comparator);
+
+        List<RestaurantItem> finalResults = new ArrayList<>();
+        if (tier1Verified.size() >= MIN_VERIFIED_COUNT) {
+            finalResults.addAll(tier1Verified);
+        } else if (!tier1Verified.isEmpty() || !tier2Ambiguous.isEmpty()) {
+            finalResults.addAll(tier1Verified);
+            finalResults.addAll(tier2Ambiguous);
+        } else {
+            finalResults.addAll(tier3Unmatched);
+        }
+
+        return finalResults;
+    }
+
+    private Map<String, PlaceDetailCache> loadPlaceDetails(List<String> placeIds) {
+        Map<String, PlaceDetailCache> result = new HashMap<>();
+        List<String> missingIds = new ArrayList<>();
+
+        for (PlaceDetailCache cached : placeDetailCacheRepository.findAllById(placeIds)) {
+            if (!cached.isExpired(CACHE_TTL_DAYS)) {
+                result.put(cached.getPlaceId(), cached);
+            }
+        }
+        for (String id : placeIds) {
+            if (!result.containsKey(id)) {
+                missingIds.add(id);
+            }
+        }
+
+        if (missingIds.isEmpty()) {
+            return result;
+        }
+
+        List<CompletableFuture<PlaceDetailCache>> futures = missingIds.stream()
+                .map(id -> CompletableFuture.supplyAsync(() -> fetchFromPanel3(id), panelExecutor))
+                .toList();
+
+        List<PlaceDetailCache> toSave = new ArrayList<>();
+        for (CompletableFuture<PlaceDetailCache> f : futures) {
+            PlaceDetailCache fetched = f.join();
+            if (fetched != null) {
+                result.put(fetched.getPlaceId(), fetched);
+                toSave.add(fetched);
+            }
+        }
+
+        if (!toSave.isEmpty()) {
+            placeDetailCacheRepository.saveAll(toSave);
+        }
+        return result;
+    }
+
+    private PlaceDetailCache fetchFromPanel3(String placeId) {
+        try {
+            Map<?, ?> root = panelRestClient.get()
+                    .uri("/places/panel3/{id}", placeId)
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+                    .header("Referer", "https://place.map.kakao.com/" + placeId)
+                    .retrieve()
+                    .body(Map.class);
+
+            if (root == null || root.isEmpty()) {
+                return null;
+            }
+
+            // 평점 & 리뷰 수 파싱
+            Integer reviewCount = null;
+            Double rating = null;
+            Object reviewObj = root.get("kakaomap_review");
+            if (reviewObj instanceof Map<?, ?> reviewMap) {
+                Object scoreSetObj = reviewMap.get("score_set");
+                if (scoreSetObj instanceof Map<?, ?> scoreSet) {
+                    reviewCount = asInt(scoreSet.get("review_count"));
+                    if (reviewCount != null && reviewCount > 0) {
+                        rating = asDouble(scoreSet.get("average_score"));
+                    }
+                }
+            }
+
+            // 메뉴명 목록 파싱 (photos 배열 제외)
+            Set<String> menus = new LinkedHashSet<>();
+            collectMenuNames(root.get("menu"), menus);
+
+            return new PlaceDetailCache(placeId, List.copyOf(menus), rating, reviewCount);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void collectMenuNames(Object node, Set<String> out) {
+        if (node == null) {
+            return;
+        }
+        if (node instanceof Map<?, ?> map) {
+            for (var entry : map.entrySet()) {
+                String key = String.valueOf(entry.getKey());
+                if ("photos".equals(key)) {
+                    continue;
+                }
+                Object val = entry.getValue();
+                if (val instanceof List<?> list && !list.isEmpty() && list.get(0) instanceof Map<?, ?>) {
+                    for (Object item : list) {
+                        if (item instanceof Map<?, ?> itemMap) {
+                            String name = extractMenuName(itemMap);
+                            if (isNotBlank(name)) {
+                                out.add(name.trim());
+                            }
+                        }
+                    }
+                } else {
+                    collectMenuNames(val, out);
+                }
+            }
+        } else if (node instanceof List<?> list) {
+            for (Object child : list) {
+                collectMenuNames(child, out);
+            }
+        }
+    }
+
+    private String extractMenuName(Map<?, ?> item) {
+        for (String field : List.of("name", "menu", "menuName")) {
+            Object val = item.get(field);
+            if (val instanceof String s && !s.isBlank()) {
+                return s;
+            }
+        }
+        return null;
+    }
+    
+    private Integer asInt(Object val) {
+        if (val instanceof Number n) {
+            return n.intValue();
+        }
+        if (val instanceof String s) {
+            try {
+                return Integer.parseInt(s.trim());
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private Double asDouble(Object val) {
+        if (val instanceof Number n) {
+            return n.doubleValue();
+        }
+        if (val instanceof String s) {
+            try {
+                return Double.parseDouble(s.trim());
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private List<String> findMatchedMenus(List<String> storeMenus, String menuName, String searchQuery) {
+        if (storeMenus == null || storeMenus.isEmpty()) {
+            return List.of();
+        }
+
+        Set<String> patterns = new LinkedHashSet<>();
+        patterns.add(normalizeText(menuName));
+        patterns.add(normalizeText(searchQuery));
+        for (String syn : MENU_ITEM_SYNONYMS.getOrDefault(menuName, List.of())) {
+            patterns.add(normalizeText(syn));
+        }
+
+        String[] tokens = menuName.trim().toLowerCase(Locale.ROOT).split("\\s+");
+
+        List<String> matched = new ArrayList<>();
+        for (String rawMenu : storeMenus) {
+            String normMenu = normalizeText(rawMenu);
+            if (normMenu.isEmpty()) {
+                continue;
+            }
+            boolean isMatch = false;
+            for (String p : patterns) {
+                if (!p.isEmpty() && normMenu.contains(p)) {
+                    isMatch = true;
+                    break;
+                }
+            }
+            if (!isMatch && tokens.length > 1) {
+                boolean allTokens = true;
+                for (String t : tokens) {
+                    if (!t.isBlank() && !normMenu.contains(t)) {
+                        allTokens = false;
+                        break;
+                    }
+                }
+                isMatch = allTokens;
+            }
+            if (isMatch) {
+                matched.add(rawMenu);
+                if (matched.size() >= 3) {
+                    break;
+                }
+            }
+        }
+        return matched;
+    }
+
+    private Comparator<RestaurantItem> buildComparator(String sort) {
+        if ("distance".equals(sort)) {
+            return Comparator.comparingInt(
+                    item -> item.distanceMeters() == null ? Integer.MAX_VALUE : item.distanceMeters()
+            );
+        }
+        return (a, b) -> {
+            int cmp = Double.compare(compositeScore(b), compositeScore(a));
+            if (cmp != 0) {
+                return cmp;
+            }
+            int da = (a.distanceMeters() == null) ? Integer.MAX_VALUE : a.distanceMeters();
+            int db = (b.distanceMeters() == null) ? Integer.MAX_VALUE : b.distanceMeters();
+            return Integer.compare(da, db);
+        };
+    }
+
+    private double compositeScore(RestaurantItem item) {
+        // 베이지안 보정 평점 (리뷰 0건이면 중립값 3.5)
+        int v = (item.reviewCount() != null && item.reviewCount() > 0) ? item.reviewCount() : 0;
+        double r = (v > 0 && item.rating() != null) ? item.rating() : 3.5;
+        double bayesianRating = (v * r + 10.0 * 3.5) / (v + 10.0);
+
+        double distKm = (item.distanceMeters() == null) ? 1.0 : item.distanceMeters() / 1000.0;
+        double distPenalty = distKm * 0.3;
+
+        String cat = item.category().toLowerCase(Locale.ROOT);
+        double venuePenalty = (cat.contains("술집") || cat.contains("카페") || cat.contains("디저트")) ? -2.0 : 0.0;
+
+        return bayesianRating - distPenalty + venuePenalty;
+    }
+
+    private String normalizeText(String s) {
+        if (s == null) {
+            return "";
+        }
+        return s.toLowerCase(Locale.ROOT).replaceAll("\\s+", "");
     }
 
     private String normalizeSort(String rawSort) {
@@ -204,100 +544,6 @@ public class KakaoMapService {
         }
 
         throw new ResponseStatusException(HttpStatus.NOT_FOUND, "입력한 출발 위치를 찾을 수 없습니다: " + locationQuery);
-    }
-
-    private List<RestaurantItem> fetchNearbyRestaurants(
-            String menuName,
-            ResolvedLocation origin,
-            int radius,
-            String sort
-    ) {
-        String searchQuery = SEARCH_QUERY_OVERRIDES.getOrDefault(menuName, menuName);
-
-        KakaoKeywordResponse response = callKakaoKeyword(
-                searchQuery,
-                "FD6",
-                String.valueOf(origin.lng()),
-                String.valueOf(origin.lat()),
-                radius,
-                sort
-        );
-
-        if (response == null || response.documents() == null) {
-            return List.of();
-        }
-
-        List<RestaurantItem> items = response.documents().stream()
-                .map(doc -> new RestaurantItem(
-                        safe(doc.id()),
-                        safe(doc.place_name()),
-                        safe(doc.category_name()),
-                        safe(doc.address_name()),
-                        safe(doc.road_address_name()),
-                        safe(doc.phone()),
-                        parseDistance(doc.distance()),
-                        parseDouble(doc.y(), "위도(y)"),
-                        parseDouble(doc.x(), "경도(x)"),
-                        safe(doc.place_url())
-                ))
-                .toList();
-
-        if ("accuracy".equals(sort)) {
-            return rerankByRelevance(items, menuName, searchQuery);
-        }
-        return items;
-    }
-
-    private List<RestaurantItem> rerankByRelevance(List<RestaurantItem> items, String menuName, String searchQuery) {
-        List<String> keywords = buildKeywords(menuName, searchQuery);
-        List<RestaurantItem> sorted = new ArrayList<>(items);
-        sorted.sort((a, b) -> {
-            int scoreCmp = Integer.compare(relevanceScore(b, keywords), relevanceScore(a, keywords));
-            if (scoreCmp != 0) {
-                return scoreCmp;
-            }
-            int da = (a.distanceMeters() == null) ? Integer.MAX_VALUE : a.distanceMeters();
-            int db = (b.distanceMeters() == null) ? Integer.MAX_VALUE : b.distanceMeters();
-            return Integer.compare(da, db);
-        });
-        return sorted;
-    }
-
-    private List<String> buildKeywords(String menuName, String searchQuery) {
-        Set<String> keywords = new LinkedHashSet<>();
-        keywords.add(menuName);
-        keywords.add(searchQuery);
-        keywords.addAll(MENU_KEYWORDS.getOrDefault(menuName, List.of()));
-        return List.copyOf(keywords);
-    }
-
-    private int relevanceScore(RestaurantItem item, List<String> keywords) {
-        String cat = item.category().toLowerCase(Locale.ROOT);
-        String name = item.name().toLowerCase(Locale.ROOT).replaceAll("\\s+", "");
-
-        int score = 0;
-        boolean catMatched = false;
-        boolean nameMatched = false;
-
-        for (String kw : keywords) {
-            String k = kw.toLowerCase(Locale.ROOT).replaceAll("\\s+", "");
-            if (k.isEmpty()) {
-                continue;
-            }
-            if (!catMatched && cat.contains(k)) {
-                score += 3;
-                catMatched = true;
-            }
-            if (!nameMatched && name.contains(k)) {
-                score += 2;
-                nameMatched = true;
-            }
-        }
-
-        if (cat.contains("술집") || cat.contains("카페") || cat.contains("디저트")) {
-            score -= 5;
-        }
-        return score;
     }
 
     private KakaoKeywordResponse callKakaoKeyword(

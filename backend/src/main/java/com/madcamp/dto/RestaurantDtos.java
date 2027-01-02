@@ -39,7 +39,11 @@ public final class RestaurantDtos {
             Integer distanceMeters,
             double lat,
             double lng,
-            String placeUrl
+            String placeUrl,
+            Double rating,
+            Integer reviewCount,
+            boolean menuVerified,
+            List<String> matchedMenus
     ) {
     }
 
