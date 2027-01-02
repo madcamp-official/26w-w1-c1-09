@@ -645,10 +645,27 @@ function App() {
         <h1 className="room-title">오늘의 추천 음식점</h1>
         <article className="result-card">
           <MapPreview origin={restaurantResult?.origin} radius={radius} restaurant={selectedRestaurant} label="카카오맵" />
-          <div className="restaurant-title"><h2>{selectedRestaurant.name}</h2><span>직선 {selectedRestaurant.distanceMeters ?? "-"}m</span></div>
+          <div className="restaurant-title">
+            <h2>{selectedRestaurant.name}</h2>
+            <span>직선 {selectedRestaurant.distanceMeters ?? "-"}m</span>
+          </div>
+          <div className="restaurant-badges">
+            {selectedRestaurant.rating != null && (
+              <span className="badge rating">
+                ★ {selectedRestaurant.rating.toFixed(1)}
+                {selectedRestaurant.reviewCount != null ? ` (${selectedRestaurant.reviewCount})` : ""}
+              </span>
+            )}
+            <span className={"badge " + (selectedRestaurant.menuVerified ? "verified" : "unverified")}>
+              {selectedRestaurant.menuVerified ? "메뉴 확인됨" : "메뉴 미확인"}
+            </span>
+          </div>
+          {selectedRestaurant.menuVerified && selectedRestaurant.matchedMenus && selectedRestaurant.matchedMenus.length > 0 && (
+            <p className="matched-menus">확인된 메뉴: {selectedRestaurant.matchedMenus.slice(0, 2).join(", ")}</p>
+          )}
           <p>{displayMenu} · {result?.matchType === "UNANIMOUS" ? result.totalParticipants + "명 모두 좋아요" : "추천"} · {formatRadius(radius)} 이내</p>
           <p>{status?.proposal ? "모두 동의한 절충 메뉴를 검색했어요." : result?.reason || "카카오맵 검색 결과"}</p>
-          <p>{selectedRestaurant.roadAddress || selectedRestaurant.address} · 메뉴 판매: 미확인</p>
+          <p>{selectedRestaurant.roadAddress || selectedRestaurant.address}</p>
         </article>
         <div className="actions">
           <p className="small center">영업 여부, 메뉴, 알레르기 정보는 방문 전 확인해주세요</p>

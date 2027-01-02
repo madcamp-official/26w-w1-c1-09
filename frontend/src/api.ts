@@ -86,6 +86,10 @@ export interface Restaurant {
   lat: number;
   lng: number;
   placeUrl: string;
+  rating?: number | null;
+  reviewCount?: number | null;
+  menuVerified?: boolean;
+  matchedMenus?: string[];
 }
 export interface RestaurantResponse {
   sessionId: string;

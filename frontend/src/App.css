@@ -572,6 +572,12 @@
 .restaurant-title h2 { font-size: 24px; color: var(--blue); font-weight: 600; }
 .restaurant-title span { font-size: 12px; color: #a0a0a0; white-space: nowrap; }
 .result-card p { font-size: 12px; line-height: 1.6; }
+.restaurant-badges { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 4px; }
+.restaurant-badges .badge { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; }
+.restaurant-badges .badge.rating { background: #fff4d6; color: #9a6700; }
+.restaurant-badges .badge.verified { background: #e6f4ea; color: #137333; }
+.restaurant-badges .badge.unverified { background: #f1f3f4; color: #5f6368; }
+.result-card .matched-menus { color: #137333; font-weight: 500; }
 .stage-result .actions { color: white; }
 .stage-result .actions .map-link { background: white; border-color: white; color: var(--blue); }
 @media (min-width: 500px) {
