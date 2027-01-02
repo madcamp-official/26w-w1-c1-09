@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import type {
   Identity,
   MenuCard,
@@ -9,9 +9,12 @@ import type {
   SessionStatus,
 } from "./api";
 import {
+  clearLastRoom,
+  getLastRoom,
   getRoom,
   getSwipes,
   getUserKey,
+  saveLastRoom,
   saveRoom,
   swipeKey,
   write,
@@ -68,7 +71,7 @@ function roomUrl(code: string) {
   return url.toString();
 }
 function setRoomUrl(code: string) {
-  window.history.replaceState({}, "", roomUrl(code));
+  window.history.replaceState(window.history.state, "", roomUrl(code));
 }
 
 function App() {
@@ -108,10 +111,25 @@ function App() {
   const [voteError, setVoteError] = useState("");
   const lock = useRef(false);
   const [loadVersion, setLoadVersion] = useState(0);
+  const [backNotice, setBackNotice] = useState("");
+  const stageRef = useRef<Stage>(stage);
+  const modeRef = useRef<"group" | "solo">(mode);
+  const roomRef = useRef(room);
+  const identityRef = useRef<Identity | null>(identity);
+  const backPressAt = useRef(0);
+  stageRef.current = stage;
+  modeRef.current = mode;
+  roomRef.current = room;
+  identityRef.current = identity;
 
   function go(next: Stage) {
     setError("");
     setCopied("");
+    setBackNotice("");
+    backPressAt.current = 0;
+    if (next !== "home" && !window.history.state?.picknicGuard) {
+      window.history.pushState({ picknicGuard: true }, "", window.location.href);
+    }
     setStage(next);
   }
   async function action(fn: () => Promise<void>) {
@@ -129,6 +147,9 @@ function App() {
     }
   }
   function home() {
+    clearLastRoom();
+    backPressAt.current = 0;
+    setBackNotice("");
     searchStarted.current = "";
     doneResult.current = "";
     setRoomUrl("");
@@ -163,6 +184,16 @@ function App() {
       mode: selectedMode,
       location: query,
       radius: distance,
+    });
+    const prevLast = getLastRoom();
+    const resolvedCode =
+      inviteCode ||
+      status?.inviteCode ||
+      (prevLast?.sessionId === data.sessionId ? prevLast.inviteCode : "");
+    saveLastRoom({
+      sessionId: data.sessionId,
+      inviteCode: resolvedCode,
+      updatedAt: Date.now(),
     });
   }
   const allRestrictions = () => [
@@ -302,17 +333,163 @@ function App() {
     });
   }, [cards]);
   useEffect(() => {
-    if (!firstCode) return;
-    void action(async () => {
+    let cancelled = false;
+    const retryable = async <T,>(fn: () => Promise<T>): Promise<T> => {
       try {
-        await openInvite(firstCode);
+        return await fn();
       } catch (e) {
-          setRoomUrl("");
+        if (e instanceof ApiError) throw e;
+        await new Promise((r) => window.setTimeout(r, 700));
+        return await fn();
+      }
+    };
+
+    if (firstCode) {
+      void action(async () => {
+        try {
+          await retryable(() => openInvite(firstCode));
+        } catch (e) {
+          if (e instanceof ApiError && (e.status === 400 || e.status === 404)) {
+            setRoomUrl("");
+            clearLastRoom();
+          }
           throw e;
         }
       });
-      // eslint-disable-next-line react-hooks/exhaustive-deps
+      return () => { cancelled = true; };
+    }
+
+    const last = getLastRoom();
+    if (!last) return;
+    const ageMs = Date.now() - last.updatedAt;
+    const existing = getRoom(last.sessionId);
+    if (!existing || ageMs > 2 * 60 * 60 * 1000) {
+      clearLastRoom();
+      return;
+    }
+
+    void action(async () => {
+      try {
+        const state = await retryable(() => api.status(last.sessionId));
+        if (cancelled) return;
+        const stillIn = state.participants.some(
+          (p) => p.participantId === existing.identity.participantId,
+        );
+        if (!stillIn || (state.status === "DONE" && ageMs > 30 * 60 * 1000)) {
+          clearLastRoom();
+          return;
+        }
+        setRoom(state.sessionId);
+        setRoomUrl(state.inviteCode || last.inviteCode || "");
+        setStatus(state);
+        setMode(existing.mode || "group");
+        setIdentity(existing.identity);
+        setNickname(existing.identity.nickname);
+        setAllergens(existing.identity.allergens);
+        setLocationQuery(existing.location);
+        setRadius(existing.radius);
+        go("lobby");
+      } catch (e) {
+        if (e instanceof ApiError && (e.status === 400 || e.status === 404)) {
+          clearLastRoom();
+        }
+      }
+    });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      const sid = roomRef.current;
+      if (!sid) return;
+      void api.status(sid)
+        .then((next) => {
+          setStatus(next);
+          setPollError("");
+          setLoadVersion((v) => v + 1);
+        })
+        .catch(() => {});
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const cur = stageRef.current;
+      if (cur === "home") return;
+
+      const setupBack: Partial<Record<Stage, Stage>> = {
+        "group-choice": "home",
+        "join-code": "home",
+        "taste": "home",
+        "join":
+          roomRef.current && !identityRef.current?.isHost
+            ? "join-code"
+            : modeRef.current === "group"
+              ? "group-choice"
+              : "home",
+        "allergy": "join",
+        "location": "allergy",
+        "distance": "location",
+      };
+
+      const prev = setupBack[cur];
+      if (prev) {
+        if (prev !== "home") {
+          window.history.pushState({ picknicGuard: true }, "", window.location.href);
+        }
+        setError("");
+        setCopied("");
+        setStage(prev);
+        return;
+      }
+
+      const now = Date.now();
+      if (now - backPressAt.current < 2200) {
+        backPressAt.current = 0;
+        setBackNotice("");
+        home();
+        return;
+      }
+      backPressAt.current = now;
+      window.history.pushState({ picknicGuard: true }, "", window.location.href);
+      setBackNotice("한 번 더 뒤로가기를 누르면 홈으로 이동해요.");
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!backNotice) return;
+    const el = document.createElement("div");
+    el.textContent = backNotice;
+    Object.assign(el.style, {
+      position: "fixed",
+      left: "50%",
+      bottom: "28px",
+      transform: "translateX(-50%)",
+      background: "rgba(17, 24, 39, 0.92)",
+      color: "#fff",
+      padding: "10px 16px",
+      borderRadius: "999px",
+      fontSize: "13px",
+      fontWeight: "600",
+      zIndex: "9999",
+      whiteSpace: "nowrap",
+      boxShadow: "0 6px 20px rgba(0, 0, 0, 0.22)",
+      pointerEvents: "none",
+    });
+    document.body.appendChild(el);
+    const t = window.setTimeout(() => setBackNotice(""), 2200);
+    return () => {
+      window.clearTimeout(t);
+      el.remove();
+    };
+  }, [backNotice]);
 
   // Poll only active gameplay/lobby routes. Never call result before DONE: server may finalize early.
   useEffect(() => {

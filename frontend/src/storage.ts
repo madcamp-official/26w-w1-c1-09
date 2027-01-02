@@ -39,3 +39,12 @@ export function getUserKey(): string {
   write("userKey", created);
   return created;
 }
+
+export interface LastRoom {
+  sessionId: string;
+  inviteCode: string;
+  updatedAt: number;
+}
+export const getLastRoom = () => read<LastRoom | null>("lastRoom", null);
+export const saveLastRoom = (room: LastRoom) => write("lastRoom", room);
+export const clearLastRoom = () => write("lastRoom", null);
