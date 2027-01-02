@@ -102,6 +102,7 @@ function App() {
   const [drag, setDrag] = useState(0);
   const [sendingVote, setSendingVote] = useState(false);
   const voteLock = useRef(false);
+  const prefetchCreate = useRef<Promise<{ sessionId: string; inviteCode: string }> | null>(null);
   const searchStarted = useRef("");
   const doneResult = useRef("");
   const [voteError, setVoteError] = useState("");
@@ -182,6 +183,7 @@ function App() {
     setNickname("");
     setAllergens([]);
     setRestriction("");
+    prefetchCreate.current = api.create().catch(() => null) as Promise<{ sessionId: string; inviteCode: string }> | null;
     go("join");
   }
   function startSolo() { void action(() => newSession("solo")); }
@@ -213,17 +215,51 @@ function App() {
     if (!name) throw Error("닉네임을 입력해 주세요.");
     let sid = room;
     let code = status?.inviteCode || "";
+    const isNewRoom = !sid;
     if (!sid) {
-      const created = await api.create();
+      const prefetched = prefetchCreate.current;
+      prefetchCreate.current = null;
+      const created = (prefetched && await prefetched) || (await api.create());
       sid = created.sessionId;
       code = created.inviteCode;
+      setRoom(sid);
     }
-    const data = await api.join(sid, {
+    const joinPayload = {
       participantId: identity?.participantId,
       nickname: name,
       allergens: allRestrictions(),
       userKey: getUserKey(),
-    });
+    };
+    if (isNewRoom) {
+      setStatus({
+        sessionId: sid,
+        inviteCode: code || null,
+        status: "WAITING",
+        currentRound: 0,
+        hostParticipantId: identity?.participantId || "",
+        participantCount: 1,
+        currentRoundDoneCount: 0,
+        participants: [],
+        finalMenuId: null,
+        finalSearchKeyword: null,
+        matchType: null,
+        location: locationQuery || null,
+        lat: origin?.lat ?? null,
+        lng: origin?.lng ?? null,
+        radiusMeters: radius,
+        searchApproved: false,
+        proposal: null,
+      });
+      go("location");
+      void api.join(sid, joinPayload)
+        .then((data) => {
+          storeIdentity(data, mode, locationQuery, radius, code || null);
+          return api.status(sid).then(setStatus).catch(() => {});
+        })
+        .catch((e) => setError(errorText(e)));
+      return;
+    }
+    const data = await api.join(sid, joinPayload);
     if (data.isHost) {
       storeIdentity(data, mode, locationQuery, radius, code || null);
       setStatus({
@@ -585,7 +621,7 @@ function App() {
           <p className="muted small">{origin.addressName}</p>
         </>}
         <div className="summary-stack"><div><p>알러지 재료</p><strong>{allRestrictions().join(", ") || "없음"}</strong></div><div><p>닉네임</p><strong>{nickname}</strong></div></div>
-        <div className="actions"><Button disabled={busy || !locationQuery.trim()} onClick={() => void action(confirmLocation)}>다음으로</Button></div>
+        <div className="actions"><Button disabled={busy || !identity || !locationQuery.trim()} onClick={() => void action(confirmLocation)}>다음으로</Button></div>
       </>}
       {stage === "distance" && <>
         <button className="plain back" onClick={() => go("location")}><img src={closeIcon} width="20" height="20" alt="뒤로" /></button>
