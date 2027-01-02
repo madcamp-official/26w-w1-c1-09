@@ -27,6 +27,10 @@ const icons: Record<string, string> = {
   "담백한 일식파": japanese,
   "매콤달콤 분식파": snack,
   "화끈한 매운맛파": spicy,
+  "양식 애호가": western,
+  "일식 애호가": japanese,
+  "분식 애호가": snack,
+  "취향 탐색 중": variety,
   "다채로운 미식파": variety,
 };
 

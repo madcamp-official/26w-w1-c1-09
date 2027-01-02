@@ -41,7 +41,6 @@ public class TasteService {
     private static final List<String> CATEGORIES = List.of("한식", "중식", "일식", "양식", "분식");
     private static final ZoneId KST = ZoneId.of("Asia/Seoul");
     private static final int MAX_HISTORY_PER_USER = 60;
-    private static final Set<String> HIDDEN_DISPLAY_TAGS = Set.of("기타", "혼합");
 
     private static final Set<String> HIGH_POPULARITY_NAMES = Set.of(
             "김치찌개", "제육볶음", "비빔밥", "불고기덮밥", "된장찌개", "순대국밥", "물냉면",
@@ -152,7 +151,7 @@ public class TasteService {
             if (item == null || item.menuId() == null || !validMenuIds.contains(item.menuId())) {
                 continue;
             }
-            toSave.add(new UserTasteSwipe(userKey, item.menuId(), item.liked(), source));
+            toSave.add(new UserTasteSwipe(userKey, item.menuId(), item.liked() || item.isSuperLiked(), source));
         }
         if (!toSave.isEmpty()) {
             tasteSwipeRepository.saveAll(toSave);
@@ -172,37 +171,27 @@ public class TasteService {
 
         Map<Long, Menu> allMenuMap = menuRepository.findAll().stream()
                 .collect(Collectors.toMap(Menu::getId, m -> m));
-        Map<String, Double> featureScores = computeSingleUserFeatureScores(history, allMenuMap);
-
+        // Latest vote per known menu, using the same source weighting as the recommendation.
+        // Do not count repeated evaluations of one food as additional badge evidence.
+        List<TasteBadgeClassifier.Vote> votes = new ArrayList<>();
+        Set<Long> seen = new HashSet<>();
+        for (UserTasteSwipe sw : history) {
+            Menu menu = allMenuMap.get(sw.getMenuId());
+            if (menu == null || !seen.add(sw.getMenuId())) continue;
+            votes.add(new TasteBadgeClassifier.Vote(extractFeatures(menu), sw.isLiked(),
+                    "SESSION".equals(sw.getSource()) ? 0.35 : 1.0));
+            if (votes.size() >= MAX_HISTORY_PER_USER) break;
+        }
         int totalSwipes = history.size();
-        boolean personalized = totalSwipes >= PERSONALIZED_MIN_SWIPES;
-
-        List<String> topTags = featureScores.entrySet().stream()
-                .filter(e -> e.getValue() > 0.15)
-                .sorted(Map.Entry.<String, Double>comparingByValue().reversed())
-                .map(e -> stripPrefix(e.getKey()))
-                .filter(tag -> !tag.isBlank() && !HIDDEN_DISPLAY_TAGS.contains(tag))
-                .distinct()
-                .limit(3)
-                .toList();
-
-        List<String> dislikedTags = featureScores.entrySet().stream()
-                .filter(e -> e.getValue() < -0.20)
-                .sorted(Map.Entry.comparingByValue())
-                .map(e -> stripPrefix(e.getKey()))
-                .filter(tag -> !tag.isBlank() && !HIDDEN_DISPLAY_TAGS.contains(tag))
-                .distinct()
-                .limit(2)
-                .toList();
-
-        String tasteType = deriveTasteType(featureScores);
-        String summary = buildSummary(topTags, dislikedTags);
+        boolean personalized = votes.size() >= PERSONALIZED_MIN_SWIPES;
+        TasteBadgeClassifier.Result badge = TasteBadgeClassifier.classify(votes, PERSONALIZED_MIN_SWIPES);
         String badgeText = personalized
-                ? "이전 취향 반영 · 현재 입맛: " + tasteType
-                : "취향 데이터 수집 중 (" + totalSwipes + "/" + PERSONALIZED_MIN_SWIPES + ")";
+                ? "이전 취향 반영 · 현재 입맛: " + badge.title()
+                : "취향 데이터 수집 중 (" + votes.size() + "/" + PERSONALIZED_MIN_SWIPES + ")";
 
         return new TasteProfileResponse(
-                cleanKey, totalSwipes, personalized, tasteType, summary, topTags, dislikedTags, badgeText
+                cleanKey, totalSwipes, personalized, badge.title(), badge.summary(),
+                badge.topTags(), badge.dislikedTags(), badgeText
         );
     }
 
@@ -391,46 +380,6 @@ public class TasteService {
         return clamp(sum / features.size(), -1.0, 1.0);
     }
 
-    private String deriveTasteType(Map<String, Double> scores) {
-        double spicy = scores.getOrDefault("taste:매운맛", 0.0);
-        double soup = scores.getOrDefault("cook:국물", 0.0);
-        double noodle = scores.getOrDefault("carb:면", 0.0);
-        double fry = scores.getOrDefault("cook:튀김", 0.0);
-        double meat = Math.max(
-                scores.getOrDefault("ing:돼지고기", 0.0),
-                Math.max(scores.getOrDefault("ing:소고기", 0.0), scores.getOrDefault("ing:닭고기", 0.0))
-        );
-        double western = scores.getOrDefault("cat:양식", 0.0);
-        double japanese = scores.getOrDefault("cat:일식", 0.0);
-        double korean = scores.getOrDefault("cat:한식", 0.0);
-        double snack = scores.getOrDefault("cat:분식", 0.0);
-
-        if (spicy > 0.25 && soup > 0.25) return "얼큰한 국물파";
-        if (soup > 0.30 && korean > 0.20) return "든든한 국밥파";
-        if (noodle > 0.30 && spicy > 0.20) return "화끈한 면치기파";
-        if (noodle > 0.30) return "깔끔한 면치기파";
-        if (fry > 0.30) return "바삭한 튀김파";
-        if (meat > 0.30) return "든든한 고기파";
-        if (western > 0.30) return "고소한 양식파";
-        if (japanese > 0.30) return "담백한 일식파";
-        if (snack > 0.30) return "매콤달콤 분식파";
-        if (spicy > 0.25) return "화끈한 매운맛파";
-        return "다채로운 미식가";
-    }
-
-    private String buildSummary(List<String> topTags, List<String> dislikedTags) {
-        if (topTags.isEmpty() && dislikedTags.isEmpty()) {
-            return "아직 뚜렷한 편식 없이 골고루 잘 드시는 편이에요.";
-        }
-        StringBuilder sb = new StringBuilder();
-        if (!topTags.isEmpty()) sb.append(String.join(", ", topTags)).append(" 스타일을 선호해요.");
-        if (!dislikedTags.isEmpty()) {
-            if (!sb.isEmpty()) sb.append(" ");
-            sb.append(String.join(", ", dislikedTags)).append(" 계열은 덜 찾는 편이에요.");
-        }
-        return sb.toString();
-    }
-
     private TasteProfileResponse emptyProfile(String userKey) {
         return new TasteProfileResponse(
                 userKey, 0, false, "취향 탐색 전",
@@ -460,11 +409,6 @@ public class TasteService {
     private static List<String> splitCsv(String csv) {
         if (csv == null || csv.isBlank()) return List.of();
         return Arrays.stream(csv.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toList();
-    }
-
-    private static String stripPrefix(String feature) {
-        int idx = feature.indexOf(':');
-        return idx >= 0 ? feature.substring(idx + 1) : feature;
     }
 
     private static double clamp(double v, double min, double max) {

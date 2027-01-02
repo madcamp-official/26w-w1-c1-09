@@ -139,6 +139,34 @@ class TastePersonaTests {
         assertThat(dinnerMeat).isGreaterThan(0.0);
     }
 
+    @Test
+    void repeatedVoteForOneFoodDoesNotCountAsFiveDistinctFoods() {
+        Menu menu = menuRepository.findAll().get(0);
+        String key = "stage7-repeated-menu";
+        TasteProfileResponse profile = null;
+        for (int i = 0; i < 5; i++) {
+            profile = tasteService.submitTasteTest(new TasteSubmitRequest(key,
+                    List.of(new SwipeItem(menu.getId(), true))));
+        }
+        assertThat(profile.totalSwipes()).isEqualTo(5);
+        assertThat(profile.personalized()).isFalse();
+        assertThat(profile.tasteType()).isEqualTo("취향 탐색 중");
+    }
+
+    @Test
+    void spicyRiceCakeBadgeUsesActualSeedMenus() {
+        Set<String> liked = Set.of("떡볶이", "로제떡볶이", "라볶이", "제육볶음");
+        Set<String> disliked = Set.of("삼겹살구이", "소갈비살", "라멘", "수제버거", "된장찌개");
+        List<SwipeItem> votes = menuRepository.findAll().stream()
+                .filter(m -> liked.contains(m.getName()) || disliked.contains(m.getName()))
+                .map(m -> new SwipeItem(m.getId(), liked.contains(m.getName())))
+                .toList();
+        assertThat(votes).hasSize(9);
+        TasteProfileResponse profile = tasteService.submitTasteTest(
+                new TasteSubmitRequest("stage7-rice-cake", votes));
+        assertThat(profile.tasteType()).isEqualTo("매콤달콤 분식파");
+    }
+
     private TasteProfileResponse completeTasteTest(String userKey, Predicate<MenuCardDto> likeRule) {
         TasteCardsResponse cards = tasteService.getTasteTestCards(userKey);
         List<SwipeItem> items = cards.cards().stream()
