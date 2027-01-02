@@ -61,6 +61,7 @@ public class SessionService {
 
     // 구체적인 식당 유형일수록 우선순위 높음 (교집합 선택 시)
     private static final List<String> VENUE_SPECIFICITY_ORDER = List.of(
+            "치킨전문점", "닭강정", "감자탕", "갈비찜", "닭발", "횟집", "훠궈",
             "분식", "종합분식", "마라", "국밥", "족발보쌈", "냉면", "고기집",
             "덮밥", "이탈리안", "피자", "패스트푸드", "브런치", "경양식", "백반",
             "일식", "중식", "양식", "한식"
@@ -68,6 +69,13 @@ public class SessionService {
 
     // 식당 유형 -> 카카오 로컬 검색에서 안정적으로 결과가 나오는 키워드
     private static final Map<String, String> VENUE_SEARCH_KEYWORDS = Map.ofEntries(
+            Map.entry("치킨전문점", "치킨"),
+            Map.entry("닭강정", "닭강정"),
+            Map.entry("감자탕", "감자탕"),
+            Map.entry("갈비찜", "갈비찜"),
+            Map.entry("닭발", "닭발"),
+            Map.entry("횟집", "횟집"),
+            Map.entry("훠궈", "훠궈"),
             Map.entry("분식", "분식"),
             Map.entry("종합분식", "분식"),
             Map.entry("마라", "마라탕"),

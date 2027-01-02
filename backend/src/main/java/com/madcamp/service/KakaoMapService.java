@@ -52,6 +52,10 @@ public class KakaoMapService {
 
     // request.menuName()을 직접 넘겼을 때 카카오 로컬 검색용으로 변환 (공백 제거 키)
     private static final Map<String, String> SEARCH_QUERY_OVERRIDES = Map.ofEntries(
+            Map.entry("후라이드치킨", "치킨"),
+            Map.entry("양념치킨", "치킨"),
+            Map.entry("간장치킨", "치킨"),
+            Map.entry("모둠회", "횟집"),
             Map.entry("불고기덮밥", "불고기"),
             Map.entry("삼겹살구이", "삼겹살"),
             Map.entry("물냉면", "냉면"),
@@ -104,6 +108,16 @@ public class KakaoMapService {
     // 메뉴판 텍스트 검증 전용 동의어 (공백 제거 키, 동일 음식의 표기 변형만 포함)
     private static final Map<String, List<String>> MENU_ITEM_SYNONYMS = Map.ofEntries(
             // 한식
+            Map.entry("후라이드치킨", List.of("후라이드치킨", "프라이드치킨", "후라이드순살", "순살후라이드", "후라이드한마리", "후라이드반마리", "후라이드", "프라이드")),
+            Map.entry("양념치킨", List.of("양념치킨", "순살양념치킨", "양념순살", "순살양념", "양념한마리")),
+            Map.entry("간장치킨", List.of("간장치킨", "순살간장치킨", "간장순살", "간장한마리")),
+            Map.entry("닭강정", List.of("닭강정", "순살닭강정")),
+            Map.entry("돼지갈비", List.of("돼지갈비", "돼지양념갈비", "돼지왕갈비")),
+            Map.entry("갈비찜", List.of("갈비찜", "소갈비찜")),
+            Map.entry("모둠회", List.of("모둠회", "모듬회", "회모둠", "회모듬")),
+            Map.entry("훠궈", List.of("훠궈", "훠궈샤브")),
+            Map.entry("가라아게", List.of("가라아게", "카라아게", "가라아게정식")),
+            Map.entry("장어덮밥", List.of("장어덮밥", "우나기동", "히츠마부시")),
             Map.entry("불고기덮밥", List.of("불고기덮밥", "소불고기덮밥")),
             Map.entry("순대국밥", List.of("순대국밥", "순대국", "순댓국")),
             Map.entry("삼겹살구이", List.of("삼겹살", "생삼겹")),
@@ -126,7 +140,7 @@ public class KakaoMapService {
             Map.entry("쟁반짜장", List.of("쟁반짜장", "쟁반자장")),
             Map.entry("마파두부덮밥", List.of("마파두부덮밥", "마파두부밥", "마파두부")),
             // 일식
-            Map.entry("돈까스", List.of("돈까스", "돈가스", "돈카츠", "로스카츠", "등심카츠", "안심카츠", "카츠")),
+            Map.entry("돈까스", List.of("돈까스", "돈가스", "돈카츠", "로스카츠", "등심카츠", "안심카츠", "히레카츠")),
             Map.entry("가츠동", List.of("가츠동", "카츠동", "까스동", "돈까스덮밥", "돈가스덮밥")),
             Map.entry("연어덮밥", List.of("연어덮밥", "사케동")),
             Map.entry("초밥", List.of("초밥", "스시")),
@@ -519,51 +533,77 @@ public class KakaoMapService {
         return null;
     }
 
-    private List<String> findMatchedMenus(List<String> storeMenus, String menuName) {
-        if (storeMenus == null || storeMenus.isEmpty()) {
-            return List.of();
-        }
+    // 뒤에 붙는 별도 음식 종류는 원래 메뉴의 변형으로 계산하지 않는다.
+    private static final List<String> DIFFERENT_DISH_SUFFIXES = List.of(
+            "김밥", "덮밥", "버거", "샌드위치", "주먹밥", "볶음밥",
+            "피자", "파스타", "샐러드", "우동", "라면"
+    );
 
+    static List<String> findMatchedMenus(List<String> storeMenus, String menuName) {
+        if (storeMenus == null || storeMenus.isEmpty()) return List.of();
         String normKey = normalizeText(menuName);
+        if (normKey.isEmpty()) return List.of();
+
         Set<String> patterns = new LinkedHashSet<>();
         patterns.add(normKey);
         for (String syn : MENU_ITEM_SYNONYMS.getOrDefault(normKey, List.of())) {
             patterns.add(normalizeText(syn));
         }
 
-        String[] tokens = menuName.trim().toLowerCase(Locale.ROOT).split("\\s+");
-
-        List<String> matched = new ArrayList<>();
+        // 이름이 정확히 맞는 항목, 동의어, 일반적인 이름 변형 순으로 반환한다.
+        Map<String, Integer> matched = new LinkedHashMap<>();
         for (String rawMenu : storeMenus) {
             String normMenu = normalizeText(rawMenu);
-            if (normMenu.isEmpty()) {
+            if (normMenu.isEmpty() || isExtraMenu(normMenu)) continue;
+            int rank = Integer.MAX_VALUE;
+            for (String pattern : patterns) {
+                if (pattern.isEmpty()) continue;
+                if (normMenu.equals(pattern)) {
+                    rank = Math.min(rank, pattern.equals(normKey) ? 0 : 1);
+                } else if (matchesDishVariant(normMenu, normKey, pattern)) {
+                    rank = Math.min(rank, 2);
+                }
+            }
+            if (rank != Integer.MAX_VALUE) matched.merge(rawMenu, rank, Math::min);
+        }
+        return matched.entrySet().stream()
+                .sorted(Map.Entry.comparingByValue())
+                .limit(3)
+                .map(Map.Entry::getKey)
+                .toList();
+    }
+
+    private static boolean isExtraMenu(String normalizedMenu) {
+        String name = normalizedMenu
+                .replaceAll("\\([^)]*\\)|\\[[^]]*\\]", "")
+                .replaceFirst("[0-9,]+원$", "");
+        return name.startsWith("추가") || name.startsWith("토핑추가")
+                || name.matches(".*(?:사리|소스|토핑|추가|리필|육수|가루|시즈닝)(?:[0-9]+(?:원|개|g|ml)?)?$");
+    }
+
+    private static boolean matchesDishVariant(String menu, String target, String pattern) {
+        // '후라이드'라는 짧은 이름은 후라이드새우와 혼동하지 않도록
+        // 명시적인 치킨 이름 또는 일반적인 치킨 수량/부위 표기만 허용한다.
+        if (pattern.equals("후라이드") || pattern.equals("프라이드")) {
+            return menu.matches("(?:순살|뼈|오리지널)?" + pattern
+                    + "(?:치킨|순살|한마리|반마리|윙|콤보|정식|세트)+");
+        }
+
+        for (int start = menu.indexOf(pattern); start >= 0;
+             start = menu.indexOf(pattern, start + 1)) {
+            String tail = menu.substring(start + pattern.length());
+            if (DIFFERENT_DISH_SUFFIXES.stream().anyMatch(suffix ->
+                    tail.startsWith(suffix) && !target.endsWith(suffix))) {
                 continue;
             }
-            boolean isMatch = false;
-            for (String p : patterns) {
-                if (!p.isEmpty() && normMenu.contains(p)) {
-                    isMatch = true;
-                    break;
-                }
-            }
-            if (!isMatch && tokens.length > 1) {
-                boolean allTokens = true;
-                for (String t : tokens) {
-                    if (!t.isBlank() && !normMenu.contains(t)) {
-                        allTokens = false;
-                        break;
-                    }
-                }
-                isMatch = allTokens;
-            }
-            if (isMatch) {
-                matched.add(rawMenu);
-                if (matched.size() >= 3) {
-                    break;
-                }
-            }
+            // 수제버거와 치킨버거는 별도 카탈로그 항목이므로 일반 버거 검색과 구분한다.
+            if (target.equals("수제버거") && (menu.contains("치킨버거") || menu.contains("새우버거"))
+                    && !menu.contains("수제버거")) continue;
+            // 돼지갈비찜이 소갈비찜으로 확인되는 것을 방지한다.
+            if (target.equals("갈비찜") && menu.contains("돼지")) continue;
+            return true;
         }
-        return matched;
+        return false;
     }
 
     private Comparator<RestaurantItem> buildComparator(String sort) {
@@ -598,7 +638,7 @@ public class KakaoMapService {
         return bayesianRating - distPenalty + venuePenalty;
     }
 
-    private String normalizeText(String s) {
+    private static String normalizeText(String s) {
         if (s == null) {
             return "";
         }
