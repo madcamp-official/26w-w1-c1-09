@@ -107,17 +107,24 @@ function loadMaps(): Promise<Maps> {
     }) as Promise<Maps>;
   return sdk;
 }
+export function preloadMaps(): void {
+  if (import.meta.env.VITE_KAKAO_MAP_KEY) {
+    void loadMaps().catch(() => {});
+  }
+}
 export async function currentAddress(): Promise<Origin> {
   if (!navigator.geolocation)
     throw new Error("이 브라우저는 위치 기능을 지원하지 않아요.");
-  const maps = await loadMaps();
-  const coords = await new Promise<GeolocationCoordinates>((resolve, reject) =>
-    navigator.geolocation.getCurrentPosition(
-      (p) => resolve(p.coords),
-      () => reject(new Error("위치 접근을 허용하거나 주소를 입력해 주세요.")),
-      { timeout: 10000 },
+  const [maps, coords] = await Promise.all([
+    loadMaps(),
+    new Promise<GeolocationCoordinates>((resolve, reject) =>
+      navigator.geolocation.getCurrentPosition(
+        (p) => resolve(p.coords),
+        () => reject(new Error("위치 접근을 허용하거나 주소를 입력해 주세요.")),
+        { enableHighAccuracy: false, maximumAge: 300000, timeout: 6000 },
+      ),
     ),
-  );
+  ]);
   return new Promise((resolve, reject) =>
     new maps.services.Geocoder().coord2Address(
       coords.longitude,

@@ -25,7 +25,7 @@ import {
   logo,
   closeIcon,
 } from "./components";
-import MapPreview, { currentAddress, resolvePlace } from "./Map";
+import MapPreview, { currentAddress, preloadMaps, resolvePlace } from "./Map";
 import loader from "./assets/loader.svg";
 import dislikeIcon from "./assets/dislike.svg";
 import likeIcon from "./assets/like.svg";
@@ -224,12 +224,47 @@ function App() {
       allergens: allRestrictions(),
       userKey: getUserKey(),
     });
-    const nextStatus = await api.status(sid);
-    storeIdentity(data, mode, locationQuery, radius, nextStatus.inviteCode ?? code);
-    setStatus(nextStatus);
-    if (data.isHost) go("location");
-    else go("lobby");
+    if (data.isHost) {
+      storeIdentity(data, mode, locationQuery, radius, code || null);
+      setStatus({
+        sessionId: sid,
+        inviteCode: code || null,
+        status: "WAITING",
+        currentRound: 0,
+        hostParticipantId: data.participantId,
+        participantCount: 1,
+        currentRoundDoneCount: 0,
+        participants: [],
+        finalMenuId: null,
+        finalSearchKeyword: null,
+        matchType: null,
+        location: locationQuery || null,
+        lat: origin?.lat ?? null,
+        lng: origin?.lng ?? null,
+        radiusMeters: radius,
+        searchApproved: false,
+        proposal: null,
+      });
+      go("location");
+      void api.status(sid).then(setStatus).catch(() => {});
+    } else {
+      const nextStatus = await api.status(sid);
+      storeIdentity(data, mode, locationQuery, radius, nextStatus.inviteCode ?? code);
+      setStatus(nextStatus);
+      go("lobby");
+    }
   }
+  useEffect(() => {
+    if (stage === "allergy" || stage === "location") preloadMaps();
+  }, [stage]);
+  useEffect(() => {
+    cards.forEach((c) => {
+      if (!c.imageUrl) return;
+      const img = new Image();
+      img.src = c.imageUrl;
+      if (typeof img.decode === "function") void img.decode().catch(() => {});
+    });
+  }, [cards]);
   useEffect(() => {
     if (!firstCode) return;
     void action(async () => {
@@ -353,7 +388,7 @@ function App() {
   }, [identity, status?.sessionId, status?.status, status?.currentRound, status?.currentRoundDoneCount,
       status?.searchApproved, status?.proposal?.id, stage, cardRound, loadVersion, result, busy]);
 
-  async function vote(liked: boolean) {
+  async function vote(liked: boolean, delayMs = 0) {
     if (!identity || !cards[cardIndex] || !cardRound) return;
     const card = cards[cardIndex];
     const saved = getSwipes(identity, cardRound).filter(
@@ -361,8 +396,11 @@ function App() {
     );
     const next = [...saved, { menuId: card.id, liked }];
     // Save only after success; a retry is safe because the server upserts each menu response.
-    await api.swipe(room, identity.participantId, cardRound, [
-      { menuId: card.id, liked },
+    await Promise.all([
+      delayMs > 0 ? new Promise((resolve) => window.setTimeout(resolve, delayMs)) : Promise.resolve(),
+      api.swipe(room, identity.participantId, cardRound, [
+        { menuId: card.id, liked },
+      ]),
     ]);
     write(swipeKey(identity, cardRound), next);
     const answered = new Set(next.map((x) => x.menuId));
@@ -371,12 +409,8 @@ function App() {
       setCardIndex(cards.length);
       go("wait");
     } else setCardIndex(index);
-    // Polling also observes the new server state; use the immediate response when available.
-    try {
-      setStatus(await api.status(room));
-    } catch {
-      /* next poll retries */
-    }
+    // Refresh status in background so next card promotes immediately without waiting on network.
+    void api.status(room).then(setStatus).catch(() => {});
   }
   async function search(
     distance = radius,
@@ -446,8 +480,7 @@ function App() {
     setSendingVote(true);
     setVoteError("");
     setDrag(liked ? 440 : -440);
-    await new Promise(resolve => window.setTimeout(resolve, 220));
-    try { await vote(liked); } catch(e) { setVoteError(errorText(e)); }
+    try { await vote(liked, 220); } catch(e) { setVoteError(errorText(e)); }
     finally { voteLock.current = false; setDrag(0); setSendingVote(false); }
   }
   async function copy(value: string, label: string) {
@@ -593,19 +626,31 @@ function App() {
           {cards.map((c,i) => <span key={c.id} className={i < cardIndex ? "filled" : i === cardIndex && drag ? (drag > 0 ? "liking" : "disliking") : ""} />)}
         </div>
         <div className={"card-deck" + (Math.abs(drag) > 30 || sendingVote ? " revealing" : "")}>
-          {cards[cardIndex + 1] && <div className="menu-card deck-next" aria-hidden="true"><MenuImage menu={cards[cardIndex+1]}/><h2>{cards[cardIndex+1].name}</h2></div>}
-          <div className={"menu-card deck-current " + (sendingVote ? "sending" : pointer.current === null ? "settling" : "")}
-            style={{ transform: `translateX(${drag}px) rotate(${drag / 25}deg)` }}
-            onPointerDown={e => { if (busy || sendingVote || (e.target as HTMLElement).closest("button")) return; pointer.current = e.clientX; e.currentTarget.setPointerCapture(e.pointerId); }}
-            onPointerMove={e => { if(pointer.current !== null) setDrag(e.clientX - pointer.current); }}
-            onPointerCancel={() => { pointer.current = null; setDrag(0); }}
-            onPointerUp={e => { if(pointer.current === null) return; const delta=e.clientX-pointer.current; pointer.current=null; if(Math.abs(delta)>60) void animateVote(delta>0); else setDrag(0); }}>
-            <MenuImage menu={card}/><h2>{card.name}</h2>
-            <div className="votes">
-              <button aria-label="별로예요" disabled={busy || sendingVote} className="vote" onClick={() => void animateVote(false)}><img src={drag < -40 ? dislikeActive : dislikeIcon} alt=""/></button>
-              <button aria-label="좋아요" disabled={busy || sendingVote} className="vote yes" onClick={() => void animateVote(true)}><img src={drag > 40 ? likeActive : likeIcon} alt=""/></button>
-            </div>
-          </div>
+          {[cards[cardIndex + 1], card].filter((item): item is MenuCard => !!item).map((item) => {
+            const current = item.id === card.id;
+            return (
+              <div
+                key={item.id}
+                className={current
+                  ? "menu-card deck-current " + (sendingVote ? "sending" : pointer.current === null ? "settling" : "")
+                  : "menu-card deck-next"}
+                aria-hidden={current ? undefined : true}
+                style={current ? { transform: `translateX(${drag}px) rotate(${drag / 25}deg)` } : undefined}
+                onPointerDown={current ? (e) => { if (busy || sendingVote || (e.target as HTMLElement).closest("button")) return; pointer.current = e.clientX; e.currentTarget.setPointerCapture(e.pointerId); } : undefined}
+                onPointerMove={current ? (e) => { if (pointer.current !== null) setDrag(e.clientX - pointer.current); } : undefined}
+                onPointerCancel={current ? () => { pointer.current = null; setDrag(0); } : undefined}
+                onPointerUp={current ? (e) => { if (pointer.current === null) return; const delta = e.clientX - pointer.current; pointer.current = null; if (Math.abs(delta) > 60) void animateVote(delta > 0); else setDrag(0); } : undefined}
+              >
+                <MenuImage menu={item} /><h2>{item.name}</h2>
+                {current && (
+                  <div className="votes">
+                    <button aria-label="별로예요" disabled={busy || sendingVote} className="vote" onClick={() => void animateVote(false)}><img src={drag < -40 ? dislikeActive : dislikeIcon} alt="" /></button>
+                    <button aria-label="좋아요" disabled={busy || sendingVote} className="vote yes" onClick={() => void animateVote(true)}><img src={drag > 40 ? likeActive : likeIcon} alt="" /></button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
         <p className="swipe-hint">카드를 좌우로 밀어 취향을 알려주세요</p>
         {voteError && <p className="error" role="alert">{voteError}</p>}
