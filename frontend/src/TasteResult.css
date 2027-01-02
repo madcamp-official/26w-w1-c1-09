@@ -8,7 +8,10 @@
   flex: 1;
   flex-direction: column;
   align-items: center;
-  width: 100%;
+  /* Extend the stable hover area to the phone edges without moving content. */
+  width: calc(100% + 64px);
+  padding-inline: 32px;
+  align-self: center;
   min-width: 0;
   padding-top: clamp(36px, 13.65vh, 116px);
   padding-bottom: 0;
@@ -31,14 +34,19 @@
   --taste-light-x: 50%;
   --taste-light-y: 50%;
   --taste-hue-shift: 0deg;
-  perspective: 900px;
+  --taste-shadow-x: 0px;
+  --taste-shadow-y: 15px;
+  position: relative;
+  perspective: 610px;
+  perspective-origin: center;
+  transform-style: preserve-3d;
+  pointer-events: auto;
   width: 100%;
   max-width: 329px;
   touch-action: pan-y;
   user-select: none;
   -webkit-user-select: none;
   cursor: grab;
-  isolation: isolate;
 }
 
 .taste-card-scene[data-tilting="true"] { cursor: grabbing; }
@@ -59,6 +67,8 @@
     inset 0 0 0 1px rgba(203,214,240,.33);
   transform-style: preserve-3d;
   transform: rotateX(var(--taste-rx)) rotateY(var(--taste-ry));
+  backface-visibility: hidden;
+  will-change: transform;
   transition: transform 620ms cubic-bezier(.18,.82,.26,1.12), box-shadow 400ms ease;
   /* The untransformed scene is the event target, avoiding edge flicker. */
   pointer-events: none;
@@ -66,9 +76,20 @@
 
 .taste-card-scene[data-tilting="true"] .taste-card {
   transition: transform 85ms ease-out, box-shadow 180ms ease;
-  box-shadow: 0 18px 44px rgba(54,81,121,.25), 0 4px 9px rgba(49,73,106,.12);
+  box-shadow: var(--taste-shadow-x) var(--taste-shadow-y) 44px rgba(54,81,121,.32), 0 4px 9px rgba(49,73,106,.14);
 }
 
+/* A thin pearl edge gives the rotating card a readable physical thickness. */
+.taste-card::before {
+  content: "";
+  position: absolute;
+  inset: 1px;
+  border-radius: inherit;
+  background: linear-gradient(115deg, #dbe4f3, #fff 43%, #e6e9f2);
+  border: 1px solid rgba(203,216,236,.8);
+  transform: translateZ(-6px);
+  pointer-events: none;
+}
 .taste-card-foil,
 .taste-card-glare {
   position: absolute;
@@ -105,7 +126,7 @@
   letter-spacing: -.05em;
   text-align: center;
   overflow-wrap: anywhere;
-  transform: translateZ(15px);
+  transform: translateZ(24px);
 }
 
 .taste-card-illustration {
@@ -116,7 +137,7 @@
   max-width: 75%;
   height: 150px;
   margin: 24px auto;
-  transform: translateZ(28px);
+  transform: translateZ(48px);
 }
 .taste-card-illustration img {
   width: 100%;
@@ -136,7 +157,7 @@
   letter-spacing: -.025em;
   text-align: center;
   overflow-wrap: anywhere;
-  transform: translateZ(11px);
+  transform: translateZ(18px);
 }
 .taste-card-summary span { display: block; }
 
@@ -147,7 +168,7 @@
   object-fit: contain;
   margin-top: auto;
   padding: 0;
-  transform: translateZ(10px);
+  transform: translateZ(14px);
 }
 .taste-card-summary + .taste-card-logo { margin-top: 30px; }
 
@@ -178,15 +199,11 @@
   .taste-result-actions { padding-top: 28px; }
 }
 
+/* Respect reduced motion by removing easing, while preserving direct user control. */
 @media (prefers-reduced-motion: reduce) {
-  .taste-card-scene { cursor: auto; }
   .taste-card-scene .taste-card,
-  .taste-card-scene[data-tilting="true"] .taste-card {
-    transform: none;
+  .taste-card-scene[data-tilting="true"] .taste-card,
+  .taste-card-foil, .taste-card-glare {
     transition: none;
-  }
-  .taste-card-foil, .taste-card-glare { transition: none; }
-  .taste-card-title, .taste-card-illustration, .taste-card-summary, .taste-card-logo {
-    transform: none !important;
   }
 }

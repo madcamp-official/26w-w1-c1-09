@@ -540,13 +540,13 @@
 .member .member-tag.done { color: white; background: var(--blue); }
 .stage-wait .room-title, .stage-result .room-title { margin: 68px 0 20px !important; }
 .stage-wait .list-heading { margin-top: 20px; }
-.stage-swipe { background: linear-gradient(161deg,#95bbea -3.4%,#d3e6fe 126.84%); }
-.stage-swipe .screen { overflow: hidden; padding-top: 39px; }
-.stage-swipe .progress { gap: 10px; margin-bottom: 34px; }
-.stage-swipe .progress span { height: 4px; background: #12121233; transition: background .15s; }
-.stage-swipe .progress .filled { background: white; }
-.stage-swipe .progress .liking { background: linear-gradient(90deg,white,#12121233); }
-.stage-swipe .progress .disliking { background: linear-gradient(90deg,white,#12121266); }
+:is(.stage-swipe, :where(.stage-taste:has(.taste-swipe-deck))) { background: linear-gradient(161deg,#95bbea -3.4%,#d3e6fe 126.84%); }
+:is(.stage-swipe, :where(.stage-taste:has(.taste-swipe-deck))) .screen { overflow: hidden; padding-top: 39px; }
+:is(.stage-swipe, :where(.stage-taste:has(.taste-swipe-deck))) .progress { gap: 10px; margin-bottom: 34px; }
+:is(.stage-swipe, :where(.stage-taste:has(.taste-swipe-deck))) .progress span { height: 4px; background: #12121233; transition: background .15s; }
+:is(.stage-swipe, :where(.stage-taste:has(.taste-swipe-deck))) .progress .filled { background: white; }
+:is(.stage-swipe, :where(.stage-taste:has(.taste-swipe-deck))) .progress .liking { background: linear-gradient(90deg,white,#12121233); }
+:is(.stage-swipe, :where(.stage-taste:has(.taste-swipe-deck))) .progress .disliking { background: linear-gradient(90deg,white,#12121266); }
 .card-deck { position: relative; flex: 1; min-height: 420px; isolation: isolate; }
 .menu-card.deck-current, .menu-card.deck-next { border: 0; border-radius: 12px; background: white; width: 100%; height: 100%; position: absolute; inset: 0; display: flex; align-items: center; padding: 24px 32px 32px; gap: 0; touch-action: pan-y; }
 .menu-card.deck-current.sending { transition: transform 220ms ease-out; box-shadow: 0 12px 32px #12121233; }
@@ -588,7 +588,7 @@
   #root { display: block; }
   .phone { min-height: 100dvh; max-width: 100%; }
   .screen.modern { padding-top: calc(24px + env(safe-area-inset-top)); padding-bottom: max(24px, env(safe-area-inset-bottom)); }
-  .stage-swipe .screen { padding-top: calc(20px + env(safe-area-inset-top)); }
+  :is(.stage-swipe, :where(.stage-taste:has(.taste-swipe-deck))) .screen { padding-top: calc(20px + env(safe-area-inset-top)); }
   .swipe-hint { margin-bottom: 12px; }
   .stage-wait .room-title, .stage-result .room-title, .problem-title { margin-top: 40px !important; }
   .screen .back { margin-bottom: 25px; }
@@ -623,4 +623,25 @@
   }
   .stage-group-choice .brand-logo, .stage-group-choice .screen > .actions,
   .chip.selected { scale: 1; translate: none; }
+}
+
+/* The taste test shares the group swipe visuals; it alone has a home/close control. */
+.stage-taste:has(.taste-swipe-deck) .screen {
+  position: relative;
+  padding-top: 58px;
+}
+.stage-taste .taste-swipe-close {
+  position: absolute;
+  top: 12px;
+  left: 32px;
+  margin: 0;
+  z-index: 2;
+}
+@media (max-width: 499px) {
+  .stage-taste:has(.taste-swipe-deck) .screen {
+    padding-top: calc(54px + env(safe-area-inset-top));
+  }
+  .stage-taste .taste-swipe-close {
+    top: calc(10px + env(safe-area-inset-top));
+  }
 }

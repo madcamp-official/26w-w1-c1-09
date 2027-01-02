@@ -66,12 +66,12 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
     setSending(true);
     setError("");
     setDrag(liked ? 440 : -440);
-    await new Promise((r) => window.setTimeout(r, 200));
+    await new Promise((r) => window.setTimeout(r, 220));
 
-    const nextResponses = [...responses, { menuId: current.id, liked }];
-    setResponses(nextResponses);
+    const nextResponses = [...responses.filter((r) => r.menuId !== current.id), { menuId: current.id, liked }];
 
     if (index + 1 < cards.length) {
+      setResponses(nextResponses);
       setIndex(index + 1);
       setDrag(0);
       setSending(false);
@@ -112,7 +112,9 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
     const card = cards[index];
     return (
       <>
-        {backBtn}
+        <button className="plain back taste-swipe-close" onClick={onClose} aria-label="닫기">
+          <img src={closeIcon} width="20" height="20" alt="" />
+        </button>
         <div className="progress" aria-label={index + 1 + "/" + cards.length}>
           {cards.map((c, i) => (
             <span
@@ -131,62 +133,62 @@ export function TasteTest({ onClose }: { onClose: () => void }) {
         </div>
         <div
           className={
-            "card-deck" + (Math.abs(drag) > 30 || sending ? " revealing" : "")
+            "card-deck taste-swipe-deck" + (Math.abs(drag) > 30 || sending ? " revealing" : "")
           }
         >
-          {cards[index + 1] && (
-            <div className="menu-card deck-next" aria-hidden="true">
-              <MenuImage menu={cards[index + 1]} />
-              <h2>{cards[index + 1].name}</h2>
-            </div>
-          )}
-          <div
-            className={
-              "menu-card deck-current " +
-              (sending ? "sending" : pointer.current === null ? "settling" : "")
-            }
-            style={{ transform: `translateX(${drag}px) rotate(${drag / 25}deg)` }}
-            onPointerDown={(e) => {
-              if (sending || (e.target as HTMLElement).closest("button")) return;
-              pointer.current = e.clientX;
-              e.currentTarget.setPointerCapture(e.pointerId);
-            }}
-            onPointerMove={(e) => {
-              if (pointer.current !== null) setDrag(e.clientX - pointer.current);
-            }}
-            onPointerCancel={() => {
-              pointer.current = null;
-              setDrag(0);
-            }}
-            onPointerUp={(e) => {
-              if (pointer.current === null) return;
-              const delta = e.clientX - pointer.current;
-              pointer.current = null;
-              if (Math.abs(delta) > 60) void animateVote(delta > 0);
-              else setDrag(0);
-            }}
-          >
-            <MenuImage menu={card} />
-            <h2>{card.name}</h2>
-            <div className="votes">
-              <button
-                aria-label="별로예요"
-                disabled={sending}
-                className="vote"
-                onClick={() => void animateVote(false)}
+          {[cards[index + 1], card].filter((item): item is MenuCard => !!item).map((item) => {
+            const current = item.id === card.id;
+            return (
+              <div
+                key={item.id}
+                className={current
+                  ? "menu-card deck-current " + (sending ? "sending" : pointer.current === null ? "settling" : "")
+                  : "menu-card deck-next"}
+                aria-hidden={current ? undefined : true}
+                style={current ? { transform: `translateX(${drag}px) rotate(${drag / 25}deg)` } : undefined}
+                onPointerDown={current ? (e) => {
+                  if (sending || lock.current || !e.isPrimary || (e.target as HTMLElement).closest("button")) return;
+                  pointer.current = e.clientX;
+                  e.currentTarget.setPointerCapture(e.pointerId);
+                } : undefined}
+                onPointerMove={current ? (e) => {
+                  if (pointer.current !== null && e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    setDrag(e.clientX - pointer.current);
+                  }
+                } : undefined}
+                onPointerCancel={current ? () => {
+                  pointer.current = null;
+                  setDrag(0);
+                } : undefined}
+                onLostPointerCapture={current ? () => {
+                  if (pointer.current !== null) {
+                    pointer.current = null;
+                    setDrag(0);
+                  }
+                } : undefined}
+                onPointerUp={current ? (e) => {
+                  if (pointer.current === null) return;
+                  const delta = e.clientX - pointer.current;
+                  pointer.current = null;
+                  if (Math.abs(delta) > 60) void animateVote(delta > 0);
+                  else setDrag(0);
+                } : undefined}
               >
-                <img src={drag < -40 ? dislikeActive : dislikeIcon} alt="" />
-              </button>
-              <button
-                aria-label="좋아요"
-                disabled={sending}
-                className="vote yes"
-                onClick={() => void animateVote(true)}
-              >
-                <img src={drag > 40 ? likeActive : likeIcon} alt="" />
-              </button>
-            </div>
-          </div>
+                <MenuImage menu={item} />
+                <h2>{item.name}</h2>
+                <div className="votes" style={current ? undefined : { visibility: "hidden" }}>
+                  <button aria-label="별로예요" disabled={!current || sending} className="vote"
+                    onClick={() => void animateVote(false)}>
+                    <img src={current && drag < -40 ? dislikeActive : dislikeIcon} alt="" />
+                  </button>
+                  <button aria-label="좋아요" disabled={!current || sending} className="vote yes"
+                    onClick={() => void animateVote(true)}>
+                    <img src={current && drag > 40 ? likeActive : likeIcon} alt="" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
         </div>
         <p className="swipe-hint">
           ({index + 1}/{cards.length}) 카드를 좌우로 밀어 평소 취향을 알려주세요
