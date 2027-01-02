@@ -59,7 +59,7 @@ export interface Swipe {
 }
 export interface Result {
   sessionId: string;
-  matchType: "UNANIMOUS" | "VENUE_COMPROMISE" | "COMPROMISE" | "NO_MATCH";
+  matchType: "UNANIMOUS" | "VENUE_COMPROMISE" | "GROUP_SPLIT" | "COMPROMISE" | "NO_MATCH";
   reason: string;
   searchKeyword: string;
   recommendedVenueType: string | null;
@@ -100,6 +100,19 @@ export interface Restaurant {
   superLikeTotal?: number;
   superLikeMatches?: Record<string, string>;
 }
+export interface SplitGroup {
+  restaurant: Restaurant;
+  memberMenus: Record<string, string>;
+  memberSuperLikes: Record<string, string>;
+}
+export interface GroupSplitPlan {
+  groups: SplitGroup[];
+  unassignedParticipants: string[];
+  coveredCount: number;
+  totalParticipants: number;
+  superLikeCoveredCount: number;
+  superLikeTotal: number;
+}
 export interface RestaurantResponse {
   sessionId: string;
   menuName: string;
@@ -108,6 +121,7 @@ export interface RestaurantResponse {
   origin: Origin;
   count: number;
   restaurants: Restaurant[];
+  splitPlan?: GroupSplitPlan | null;
 }
 
 export interface TasteCardsResponse {
@@ -230,6 +244,7 @@ export const api = {
     radiusMeters: number,
     menuName?: string,
     origin?: Origin | null,
+    groupSearch = false,
   ) =>
     request<RestaurantResponse>(path(id) + "/restaurants", {
       location,
@@ -237,6 +252,7 @@ export const api = {
       radiusMeters,
       sort: "accuracy",
       menuName: menuName || null,
+      groupSearch,
     }),
   tasteCards: (userKey?: string) =>
     request<TasteCardsResponse>(

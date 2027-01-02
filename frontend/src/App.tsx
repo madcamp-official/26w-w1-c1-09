@@ -39,6 +39,7 @@ import superLikeActive from "./assets/super-like-active.svg";
 import locationIcon from "./assets/33-868-imgIconCurrentLocation.svg";
 import { TasteTest } from "./TasteTest";
 import { QrInvite } from "./QrInvite";
+import { SplitPlanView } from "./SplitPlanView";
 import "./App.css";
 
 type Stage =
@@ -62,6 +63,8 @@ const getCode = () =>
   (new URLSearchParams(location.search).get("room") || "").trim().toUpperCase();
 const firstCode = getCode();
 const validCode = (code: string) => /^[A-HJ-NP-Z2-9]{4}$/.test(code);
+const isGroupVenueMatch = (matchType?: string | null) =>
+  matchType === "VENUE_COMPROMISE" || matchType === "GROUP_SPLIT";
 const formatRadius = (radius: number) =>
   radius < 1000 ? radius + "m" : radius / 1000 + "km";
 const errorText = (e: unknown) =>
@@ -99,6 +102,8 @@ function App() {
   const [restaurantResult, setRestaurantResult] =
     useState<RestaurantResponse | null>(null);
   const [restaurantIndex, setRestaurantIndex] = useState(0);
+  const [groupSearchMode, setGroupSearchMode] = useState(false);
+  const [splitView, setSplitView] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [pollError, setPollError] = useState("");
@@ -184,6 +189,8 @@ function App() {
     setChosen(null);
     setOverrideKeyword(undefined);
     setRestaurantResult(null);
+    setGroupSearchMode(false);
+    setSplitView(false);
     setLocationQuery("");
     setOrigin(null);
     setRadius(1000);
@@ -593,7 +600,7 @@ function App() {
           return;
         }
         if (stage !== "wait") return;
-        void action(() => search(status.radiusMeters || radius, result.searchKeyword, result.recommendedMenu, room, status.location || locationQuery));
+        void action(() => search(status.radiusMeters || radius, result.searchKeyword, result.recommendedMenu, room, status.location || locationQuery, origin, false));
         return;
       }
       if (status.searchApproved) {
@@ -604,7 +611,7 @@ function App() {
         const query = status.location || locationQuery;
         const distance = status.radiusMeters || radius;
         const sharedOrigin = status.lat != null && status.lng != null ? { inputQuery: query, placeName: query, addressName: query, lat: status.lat, lng: status.lng } : null;
-        const isVenueCompromise = !status.proposal && result.matchType === "VENUE_COMPROMISE";
+        const isVenueCompromise = !status.proposal && isGroupVenueMatch(result.matchType);
         const menu = isVenueCompromise ? null : (status.proposal || result.recommendedMenu);
         const keyword = isVenueCompromise ? "" : (status.proposal?.searchKeyword || result.searchKeyword);
         setChosen(menu);
@@ -612,8 +619,8 @@ function App() {
         setLocationQuery(query);
         setRadius(distance);
         setOrigin(sharedOrigin);
-        void action(() => search(distance, keyword, menu, room, query, sharedOrigin));
-      } else if (result.matchType !== "UNANIMOUS" && result.matchType !== "VENUE_COMPROMISE") {
+        void action(() => search(distance, keyword, menu, room, query, sharedOrigin, false));
+      } else if (result.matchType !== "UNANIMOUS" && !isGroupVenueMatch(result.matchType)) {
         if (stage !== (status.proposal ? "compromise" : "no-match")) go(status.proposal ? "compromise" : "no-match");
       } else if (stage !== "wait") go("wait");
       return;
@@ -678,21 +685,25 @@ function App() {
     useRoom = room,
     query = locationQuery,
     coordinates = origin,
+    groupSearch = groupSearchMode,
   ) {
     if (!query.trim()) throw Error("출발 위치를 입력해 주세요.");
     setRadius(distance);
+    setGroupSearchMode(groupSearch);
     go("searching");
     try {
       const response = await api.restaurants(
         useRoom,
         query.trim(),
         distance,
-        _menu?.name || keyword,
+        groupSearch ? undefined : (_menu?.name || keyword),
         coordinates,
+        groupSearch,
       );
       setRestaurantResult(response);
       setOrigin(response.origin);
       setRestaurantIndex(0);
+      setSplitView(!!response.splitPlan && (groupSearch || response.splitPlan.unassignedParticipants.length === 0));
       if (identity)
         saveRoom({ identity, mode, location: query, radius: distance });
       // Kakao distances are straight-line distances; don't label them as walking distance.
@@ -704,6 +715,19 @@ function App() {
       throw e;
     }
   }
+
+  async function searchSplitOptions() {
+    const query = status?.location || locationQuery;
+    const distance = status?.radiusMeters || radius;
+    const coordinates = status?.lat != null && status?.lng != null
+      ? { inputQuery: query, placeName: query, addressName: query, lat: status.lat, lng: status.lng }
+      : origin;
+    setChosen(null);
+    setOverrideKeyword("");
+    setLocationQuery(query);
+    await search(distance, "", null, room, query, coordinates, true);
+  }
+
   async function confirmLocation() {
     if (!locationQuery.trim()) throw Error("출발 위치를 입력해 주세요.");
     if (import.meta.env.VITE_KAKAO_MAP_KEY && !origin) setOrigin(await resolvePlace(locationQuery));
@@ -723,8 +747,9 @@ function App() {
       go("lobby");
     } else if (identity && result) {
       if (identity.isHost) setStatus(await api.settings(room, identity.participantId, locationQuery, distance, origin));
-      const isVenue = result.matchType === "VENUE_COMPROMISE" && !status?.proposal;
-      await search(distance, isVenue ? "" : (overrideKeyword || result.searchKeyword), isVenue ? null : chosen);
+      const isVenue = groupSearchMode || (isGroupVenueMatch(result.matchType) && !status?.proposal);
+      await search(distance, isVenue ? "" : (overrideKeyword || result.searchKeyword), isVenue ? null : chosen,
+        room, locationQuery, origin, groupSearchMode);
     } else {
       const created = await api.create();
       const data = await api.join(created.sessionId, { nickname: nickname || "나", allergens: allRestrictions(), userKey: getUserKey() });
@@ -769,9 +794,13 @@ function App() {
   const alreadyAgreed = !!proposal && status?.participants.some(p => p.participantId === identity?.participantId && p.agreedProposalId === proposal.id);
   const selectedRestaurant = restaurantResult?.restaurants[restaurantIndex];
   const displayMenu =
-    result?.matchType === "VENUE_COMPROMISE" && !overrideKeyword
-      ? result.recommendedVenueType
+    isGroupVenueMatch(result?.matchType) && !overrideKeyword
+      ? result?.recommendedVenueType
       : restaurantResult?.menuName || chosen?.name || result?.searchKeyword;
+  const splitPlan = restaurantResult?.splitPlan;
+  const showSplit = !!splitPlan && splitView;
+  const canReturnToCompromise = groupSearchMode && !status?.searchApproved
+    && !isGroupVenueMatch(result?.matchType) && !!result;
   const showError =
     error ||
     (["join", "lobby", "swipe", "wait", "compromise", "no-match"].includes(stage)
@@ -1006,6 +1035,7 @@ function App() {
         <div className="actions">
           {!alreadyAgreed && <Button disabled={busy} onClick={() => identity && void action(async () => setStatus(await api.agree(room,identity.participantId,proposal.id)))}>이 메뉴로 진행하기</Button>}
           <Button variant="secondary" disabled={busy} onClick={() => identity && void action(async () => setStatus(await api.otherProposal(room,identity.participantId,proposal.id)))}>다른 메뉴 추천 받기</Button>
+          {mode === "group" && (status?.participantCount || 0) > 1 && <Button variant="secondary" disabled={busy} onClick={() => void action(searchSplitOptions)}>그룹으로 나눠보기</Button>}
         </div>
       </>}
       {stage === "no-match" && <>
@@ -1014,6 +1044,7 @@ function App() {
         <div className="actions">
           {identity?.isHost && <Button disabled={busy} onClick={() => void action(async () => {setStatus(await api.retry(room,identity.participantId));setResult(null);doneResult.current="";setCardRound(0);go("lobby");})}>더 골라보기</Button>}
           {!identity?.isHost && <p className="center muted small">방장이 다시 시작할 때까지 기다려 주세요.</p>}
+          {mode === "group" && (status?.participantCount || 0) > 1 && <Button variant="secondary" disabled={busy} onClick={() => void action(searchSplitOptions)}>그룹으로 나눠보기</Button>}
           <Button variant="secondary" onClick={home}>결과 없이 종료</Button>
         </div>
       </>}
@@ -1021,8 +1052,23 @@ function App() {
         <img src={loader} width="64" height="64" alt="" />
         <h1>음식점을 찾고 있어요</h1>
       </div>}
-      {stage === "result" && selectedRestaurant && <>
+      {stage === "result" && showSplit && splitPlan && <>
+        <SplitPlanView plan={splitPlan} origin={restaurantResult?.origin} radius={radius}
+          onSingle={() => setSplitView(false)} onCopy={text => void copy(text, "그룹 분할 결과")} />
+        <div className="actions">
+          {copied && <p className="muted small center" role="status">{copied}</p>}
+          {canReturnToCompromise && <Button variant="secondary" onClick={() => go(status?.proposal ? "compromise" : "no-match")}>함께 먹을 메뉴 고르기</Button>}
+          <button className="link center" onClick={home}>홈으로 돌아가기</button>
+        </div>
+      </>}
+      {stage === "result" && !showSplit && selectedRestaurant && <>
         <h1 className="room-title">오늘의 추천 음식점</h1>
+        {groupSearchMode && !splitPlan && (selectedRestaurant.coveredCount ?? 0) < (result?.totalParticipants ?? 0) &&
+          <p className="muted small center">현재 후보에서는 더 많은 인원을 만족시키는 분할안을 찾지 못했어요.</p>}
+        {splitPlan && <button type="button" className="split-option" onClick={() => setSplitView(true)}>
+          <strong>{splitPlan.groups.length}개 그룹으로 나누면 {splitPlan.coveredCount}/{splitPlan.totalParticipants}명 메뉴 확인</strong>
+          <span>그룹 분할안 보기 →</span>
+        </button>}
         <article className="result-card">
           <MapPreview origin={restaurantResult?.origin} radius={radius} restaurant={selectedRestaurant} label="카카오맵" />
           <div className="restaurant-title">
@@ -1040,7 +1086,7 @@ function App() {
             const covered = selectedRestaurant.coveredCount ?? 0;
             const isAllCovered = hasGroupCoverage && covered >= total;
             const isPartialCovered = hasGroupCoverage && covered > 0 && covered < total;
-            const isVenueMode = result?.matchType === "VENUE_COMPROMISE" && !status?.proposal;
+            const isVenueMode = groupSearchMode || (isGroupVenueMatch(result?.matchType) && !status?.proposal);
             const matchEntries = selectedRestaurant.participantMatches
               ? Object.entries(selectedRestaurant.participantMatches)
               : [];
@@ -1059,7 +1105,7 @@ function App() {
                       : "주변 대안 식당")
                 : "추천";
 
-            const reasonText = status?.proposal
+            const reasonText = status?.proposal && status.searchApproved && !groupSearchMode
               ? "모두 동의한 절충 메뉴를 검색했어요."
               : isVenueMode && hasGroupCoverage
                 ? (isAllCovered
@@ -1180,6 +1226,7 @@ function App() {
           </div>
           {copied && <p className="muted small center" role="status">{copied}</p>}
           {restaurantResult && restaurantResult.restaurants.length > 1 && <button className="link center" onClick={() => setRestaurantIndex(i => (i+1)%restaurantResult.restaurants.length)}>다른 음식점 보기</button>}
+          {canReturnToCompromise && <Button variant="secondary" onClick={() => go(status?.proposal ? "compromise" : "no-match")}>함께 먹을 메뉴 고르기</Button>}
           <button className="link center" onClick={home}>홈으로 돌아가기</button>
         </div>
       </>}
@@ -1189,6 +1236,7 @@ function App() {
         <div className="actions">
           <Button disabled={busy || radius >= 2000} onClick={() => void action(() => search(radius < 1000 ? 1000 : 2000))}>{radius < 1000 ? "1km" : "2km"}로 넓히기</Button>
           <Button variant="secondary" onClick={() => go("location")}>출발 위치 바꾸기</Button>
+          {canReturnToCompromise && <Button variant="secondary" onClick={() => go(status?.proposal ? "compromise" : "no-match")}>함께 먹을 메뉴 고르기</Button>}
         </div>
       </>}
       {showError && (

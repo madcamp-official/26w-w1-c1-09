@@ -171,11 +171,13 @@ export default function MapPreview({
   origin,
   radius,
   restaurant,
+  restaurants,
   label = "카카오맵 · 반경 표시",
 }: {
   origin?: Origin | null;
   radius: number;
   restaurant?: Restaurant;
+  restaurants?: Restaurant[];
   label?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -203,18 +205,17 @@ export default function MapPreview({
           fillColor: "#95bbea",
           fillOpacity: 0.15,
         });
-        if (restaurant)
-          new maps.Marker({
-            map,
-            position: new maps.LatLng(restaurant.lat, restaurant.lng),
-          });
+        const markers = restaurants ?? (restaurant ? [restaurant] : []);
+        for (const place of markers) {
+          new maps.Marker({ map, position: new maps.LatLng(place.lat, place.lng) });
+        }
       })
       .catch(() => { if (active) setFailed(true); });
     return () => {
       active = false;
       element.replaceChildren();
     };
-  }, [origin, radius, restaurant]);
+  }, [origin, radius, restaurant, restaurants]);
   return (
     <div className="placeholder map">
       <span>{!key ? "카카오맵 · 키 설정 필요" : failed ? "지도를 불러오지 못했어요" : label}</span>

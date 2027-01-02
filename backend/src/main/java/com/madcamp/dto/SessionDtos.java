@@ -150,7 +150,7 @@ public final class SessionDtos {
 
     public record ResultResponse(
             String sessionId,
-            String matchType, // UNANIMOUS | VENUE_COMPROMISE | COMPROMISE | NO_MATCH
+            String matchType, // UNANIMOUS | VENUE_COMPROMISE | GROUP_SPLIT | COMPROMISE | NO_MATCH
             String reason,
             String searchKeyword,
             String recommendedVenueType,

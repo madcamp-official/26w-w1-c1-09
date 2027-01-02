@@ -14,10 +14,16 @@ public final class RestaurantDtos {
             Double lng,           // 선택(location 미입력 시 필수): 현재 위치 경도
             Integer radiusMeters, // 선택: 기본 1000 (100~20000)
             String menuName,      // 선택: 생략 시 세션 최종 추천 메뉴 자동 사용
-            String sort           // 선택: "distance" 또는 "accuracy"(기본)
+            String sort,          // 선택: "distance" 또는 "accuracy"(기본)
+            Boolean groupSearch   // 선택: 합의 메뉴 대신 그룹별 후보를 탐색
     ) {
+        public RestaurantSearchRequest(String location, Double lat, Double lng, Integer radiusMeters,
+                                       String menuName, String sort) {
+            this(location, lat, lng, radiusMeters, menuName, sort, null);
+        }
+
         public RestaurantSearchRequest(String location, Integer radiusMeters, String menuName, String sort) {
-            this(location, null, null, radiusMeters, menuName, sort);
+            this(location, null, null, radiusMeters, menuName, sort, null);
         }
     }
 
@@ -90,6 +96,23 @@ public final class RestaurantDtos {
         }
     }
 
+    public record SplitGroup(
+            RestaurantItem restaurant,
+            Map<String, String> memberMenus,
+            Map<String, String> memberSuperLikes
+    ) {
+    }
+
+    public record GroupSplitPlan(
+            List<SplitGroup> groups,
+            List<String> unassignedParticipants,
+            int coveredCount,
+            int totalParticipants,
+            int superLikeCoveredCount,
+            int superLikeTotal
+    ) {
+    }
+
     public record RestaurantSearchResponse(
             String sessionId,
             String menuName,
@@ -97,7 +120,13 @@ public final class RestaurantDtos {
             String sort,
             ResolvedLocation origin,
             int count,
-            List<RestaurantItem> restaurants
+            List<RestaurantItem> restaurants,
+            GroupSplitPlan splitPlan
     ) {
+        public RestaurantSearchResponse(String sessionId, String menuName, int radiusMeters,
+                                        String sort, ResolvedLocation origin, int count,
+                                        List<RestaurantItem> restaurants) {
+            this(sessionId, menuName, radiusMeters, sort, origin, count, restaurants, null);
+        }
     }
 }

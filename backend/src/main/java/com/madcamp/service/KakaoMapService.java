@@ -773,7 +773,9 @@ public class KakaoMapService {
         Comparator<RestaurantItem> baseComparator = buildComparator(normalizedSort);
         candidates.sort(GroupRestaurantRanking.comparator(baseComparator));
 
-        return candidates.size() > MAX_RESULTS ? candidates.subList(0, MAX_RESULTS) : candidates;
+        // 분할 후보는 캐시에서 이미 확인된 식당까지 모두 활용한다.
+        // 일반 결과 화면의 15개 제한은 세션 응답을 만들 때 적용한다.
+        return candidates;
     }
 
     record GroupMenuMatches(Map<String, String> participantMatches, Map<String, String> superLikeMatches) {

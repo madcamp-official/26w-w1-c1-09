@@ -40,6 +40,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import com.madcamp.dto.RestaurantDtos.ResolvedLocation;
+import com.madcamp.dto.RestaurantDtos.GroupSplitPlan;
 import com.madcamp.dto.RestaurantDtos.RestaurantItem;
 import com.madcamp.dto.RestaurantDtos.RestaurantSearchRequest;
 import com.madcamp.dto.RestaurantDtos.RestaurantSearchResponse;
@@ -51,6 +52,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 @Service
@@ -105,6 +107,9 @@ public class SessionService {
     private final SessionRoundCardRepository roundCardRepository;
     private final TasteService tasteService;
     private final KakaoMapService kakaoMapService;
+    private static final int GROUP_RESULT_LIMIT = 15;
+    private static final long GROUP_SEARCH_TTL_MS = 120_000L;
+    private final Map<GroupSearchKey, GroupSearchEntry> groupSearchCache = new ConcurrentHashMap<>();
 
     private static final String ROOM_CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private static final int ROOM_CODE_LENGTH = 4;
@@ -374,10 +379,8 @@ public class SessionService {
                 .map(c -> toDto(c.menu, c.reason))
                 .toList();
 
-        String effectiveMatchType = "VENUE_COMPROMISE".equals(session.getMatchType())
-                ? "VENUE_COMPROMISE"
-                : outcome.matchType;
-        boolean savedVenue = "VENUE_COMPROMISE".equals(session.getMatchType());
+        boolean savedVenue = isGroupVenueMatch(session.getMatchType());
+        String effectiveMatchType = savedVenue ? session.getMatchType() : outcome.matchType;
         String effectiveReason = savedVenue && session.getRecommendationReason() != null
                 ? session.getRecommendationReason()
                 : outcome.reason;
@@ -452,9 +455,18 @@ public class SessionService {
             }
         }
         List<RestaurantItem> ranked = findRealGroupRestaurants(session, ctx);
-        return GroupRestaurantRanking.bestForRound(ranked, outcome.totalParticipants,
-                        finalRound, unanimousSuperLikes)
-                .map(best -> upgradeOutcomeToRealVenueMatch(outcome, best));
+        Optional<RestaurantItem> full = GroupRestaurantRanking.bestForRound(ranked, outcome.totalParticipants,
+                finalRound, unanimousSuperLikes);
+        if (full.isPresent()) return full.map(best -> upgradeOutcomeToRealVenueMatch(outcome, best));
+
+        // 마지막 라운드(또는 방장이 종료한 경우)에만 완전한 분할안을 확정 후보로 사용한다.
+        // 만장일치 메뉴가 있으면 기존 A안을 유지한다.
+        if (finalRound && !"UNANIMOUS".equals(outcome.matchType)) {
+            return splitPlan(ranked, ctx)
+                    .filter(plan -> plan.unassignedParticipants().isEmpty())
+                    .map(plan -> upgradeOutcomeToSplit(outcome, plan));
+        }
+        return Optional.empty();
     }
 
     private void finalizeSession(GroupSession session, EvaluationOutcome outcome) {
@@ -466,9 +478,9 @@ public class SessionService {
                 outcome.recommendedVenueType,
                 outcome.reason
         );
-        boolean skipProposal = "UNANIMOUS".equals(outcome.matchType) || "VENUE_COMPROMISE".equals(outcome.matchType);
+        boolean skipProposal = "UNANIMOUS".equals(outcome.matchType) || isGroupVenueMatch(outcome.matchType);
         session.propose(skipProposal ? null : nextProposal(session));
-        if ("VENUE_COMPROMISE".equals(outcome.matchType)) {
+        if (isGroupVenueMatch(outcome.matchType)) {
             session.approveSearch();
         }
         groupSessionRepository.save(session);
@@ -478,34 +490,39 @@ public class SessionService {
         GroupSession session = findSessionOrThrow(sessionId);
         ResultResponse result = getResult(sessionId);
 
-        if ("VENUE_COMPROMISE".equals(result.matchType())) {
+        boolean explicitGroupSearch = request != null && Boolean.TRUE.equals(request.groupSearch())
+                && result.totalParticipants() >= 2
+                && !"UNANIMOUS".equals(result.matchType())
+                && !(Boolean.TRUE.equals(session.getSearchApproved()) && session.getProposalMenuId() != null);
+        if (isGroupVenueMatch(result.matchType()) || explicitGroupSearch) {
             ResolvedLocation origin = resolveOriginForSearch(session, request);
             int radius = (request != null && request.radiusMeters() != null)
                     ? request.radiusMeters()
                     : (session.getRadiusMeters() != null ? session.getRadiusMeters() : 1000);
             String sort = (request != null && request.sort() != null && !request.sort().isBlank())
-                    ? request.sort().trim().toLowerCase()
+                    ? request.sort().trim().toLowerCase(java.util.Locale.ROOT)
                     : "accuracy";
 
             GroupLikeContext ctx = buildGroupLikeContext(sessionId, 5, true);
-            if (origin != null && ctx.likesByParticipant().size() >= 2 && !ctx.searchQueries().isEmpty()) {
-                List<RestaurantItem> groupRestaurants = kakaoMapService.searchForGroup(
-                        origin, radius, sort, ctx.likesByParticipant(), ctx.superLikesByParticipant(), ctx.searchQueries()
-                );
-                if (!groupRestaurants.isEmpty()) {
+            if (origin != null && ctx.likesByParticipant().size() >= 2) {
+                if (!Double.isFinite(origin.lat()) || !Double.isFinite(origin.lng())
+                        || Math.abs(origin.lat()) > 90 || Math.abs(origin.lng()) > 180
+                        || radius < 100 || radius > 20000
+                        || (!"accuracy".equals(sort) && !"distance".equals(sort))) {
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "검색 위치, 거리 또는 정렬 조건이 올바르지 않습니다.");
+                }
+                List<RestaurantItem> ranked = searchGroupCandidates(sessionId, origin, radius, sort, ctx);
+                if (!ranked.isEmpty()) {
+                    List<RestaurantItem> groupRestaurants = ranked.stream().limit(GROUP_RESULT_LIMIT).toList();
                     List<String> actualMenus = groupRestaurants.get(0).matchedMenus();
                     String label = actualMenus.isEmpty()
                             ? "그룹 맞춤 식당"
                             : String.join(" · ", actualMenus);
-                    return new RestaurantSearchResponse(
-                            sessionId,
-                            label,
-                            radius,
-                            sort,
-                            origin,
-                            groupRestaurants.size(),
-                            groupRestaurants
-                    );
+                    return new RestaurantSearchResponse(sessionId, label, radius, sort, origin,
+                            groupRestaurants.size(), groupRestaurants, splitPlan(ranked, ctx).orElse(null));
+                }
+                if (explicitGroupSearch || "GROUP_SPLIT".equals(result.matchType())) {
+                    return new RestaurantSearchResponse(sessionId, "그룹 맞춤 식당", radius, sort, origin, 0, List.of());
                 }
             }
         }
@@ -579,6 +596,58 @@ public class SessionService {
         return null;
     }
 
+    private static boolean isGroupVenueMatch(String matchType) {
+        return "VENUE_COMPROMISE".equals(matchType) || "GROUP_SPLIT".equals(matchType);
+    }
+
+    private Optional<GroupSplitPlan> splitPlan(List<RestaurantItem> ranked, GroupLikeContext ctx) {
+        return GroupSplitPlanner.plan(ranked, ctx.likesByParticipant().keySet(), ctx.superLikesByParticipant().keySet());
+    }
+
+    private EvaluationOutcome upgradeOutcomeToSplit(EvaluationOutcome base, GroupSplitPlan plan) {
+        List<String> menus = plan.groups().stream()
+                .flatMap(group -> group.memberMenus().values().stream()).distinct().toList();
+        String reason = "한 식당에서 전원 메뉴를 확인하지 못했지만, "
+                + plan.groups().size() + "개 식당으로 나누면 " + plan.coveredCount() + "명 모두의 메뉴를 확인할 수 있습니다.";
+        if (plan.superLikeTotal() > 0) {
+            reason += " 슈퍼 좋아요 " + plan.superLikeCoveredCount() + "/" + plan.superLikeTotal() + "명 충족.";
+        }
+        return new EvaluationOutcome("GROUP_SPLIT", reason, base.searchKeyword, "그룹 분할 추천", menus,
+                base.totalParticipants, base.respondedParticipants, base.recommendedMenu, base.alternatives, true);
+    }
+
+    private record GroupSearchKey(String sessionId, double lat, double lng, int radius, String sort,
+                                  GroupLikeContext context) {
+    }
+
+    private record GroupSearchEntry(long expiresAt, List<RestaurantItem> restaurants) {
+    }
+
+    // 동일한 위치/반경/선호도 요청을 여러 참가자가 동시에 보내도 후보 탐색은 한 번만 실행한다.
+    // 장소 상세의 기존 7일 캐시와 별도로 검색 결과만 2분 동안 재사용한다.
+    private List<RestaurantItem> searchGroupCandidates(String sessionId, ResolvedLocation origin,
+                                                       int radius, String sort, GroupLikeContext ctx) {
+        if (ctx.searchQueries().isEmpty()) return List.of();
+        if (!kakaoMapService.isApiConfigured()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "음식점 검색 서버를 사용할 수 없어요.");
+        }
+        long now = System.currentTimeMillis();
+        groupSearchCache.entrySet().removeIf(e -> e.getValue().expiresAt() <= now);
+        if (groupSearchCache.size() >= 128) {
+            groupSearchCache.entrySet().stream()
+                    .min(Comparator.comparingLong(e -> e.getValue().expiresAt()))
+                    .ifPresent(e -> groupSearchCache.remove(e.getKey(), e.getValue()));
+        }
+        GroupSearchKey key = new GroupSearchKey(sessionId, origin.lat(), origin.lng(), radius, sort, ctx);
+        return groupSearchCache.compute(key, (k, old) -> {
+            if (old != null && old.expiresAt() > System.currentTimeMillis()) return old;
+            List<RestaurantItem> found = kakaoMapService.searchForGroup(origin, radius, sort, ctx.likesByParticipant(),
+                    ctx.superLikesByParticipant(), ctx.searchQueries());
+            long ttl = found.isEmpty() ? 10_000L : GROUP_SEARCH_TTL_MS;
+            return new GroupSearchEntry(System.currentTimeMillis() + ttl, List.copyOf(found));
+        }).restaurants();
+    }
+
     private record GroupLikeContext(Map<String, List<String>> likesByParticipant,
                                     Map<String, String> superLikesByParticipant,
                                     List<String> searchQueries) {
@@ -596,8 +665,7 @@ public class SessionService {
             int radius = (session.getRadiusMeters() != null && session.getRadiusMeters() > 0)
                     ? session.getRadiusMeters()
                     : 1000;
-            return kakaoMapService.searchForGroup(origin, radius, "accuracy", ctx.likesByParticipant(),
-                    ctx.superLikesByParticipant(), ctx.searchQueries());
+            return searchGroupCandidates(session.getSessionId(), origin, radius, "accuracy", ctx);
         } catch (Exception ignored) {
             return List.of();
         }
@@ -626,8 +694,13 @@ public class SessionService {
     }
 
     private GroupLikeContext buildGroupLikeContext(String sessionId, int budget, boolean includeGeneralistFallback) {
-        List<SessionParticipant> participants = participantRepository.findBySessionId(sessionId);
-        List<SwipeResponse> swipes = swipeResponseRepository.findBySessionId(sessionId);
+        List<SessionParticipant> participants = participantRepository.findBySessionId(sessionId).stream()
+                .sorted(Comparator.comparing(SessionParticipant::getJoinedAt)
+                        .thenComparing(SessionParticipant::getParticipantId))
+                .toList();
+        List<SwipeResponse> swipes = swipeResponseRepository.findBySessionId(sessionId).stream()
+                .sorted(Comparator.comparingInt(SwipeResponse::getRound).thenComparing(SwipeResponse::getMenuId))
+                .toList();
         Map<Long, Menu> allMenuMap = menuRepository.findAll().stream()
                 .collect(Collectors.toMap(Menu::getId, m -> m));
 
@@ -760,7 +833,7 @@ public class SessionService {
     public SessionStatusResponse approve(String id, HostActionRequest request) {
         GroupSession session = lockSession(id);
         validateHost(session, request);
-        if (session.getStatus() != Status.DONE || (!"UNANIMOUS".equals(session.getMatchType()) && !"VENUE_COMPROMISE".equals(session.getMatchType())))
+        if (session.getStatus() != Status.DONE || (!"UNANIMOUS".equals(session.getMatchType()) && !isGroupVenueMatch(session.getMatchType())))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "메뉴에 합의해야 합니다.");
         session.approveSearch();
         return buildStatusResponse(session);
