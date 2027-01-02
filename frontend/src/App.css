@@ -847,3 +847,53 @@
 .decision-summary strong { color: #315d94; font-size: 17px; line-height: 1.4; }
 .decision-summary p { color: #475569; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
 .decision-actions { margin-top: 18px; }
+
+/* Session card transitions: both cards use identical layout before promotion. */
+.session-swipe-deck .deck-next {
+  pointer-events: none;
+  transform: translate3d(0, 12px, 0) scale(.96);
+  transition: transform 300ms cubic-bezier(.18,.8,.28,1), opacity 200ms ease;
+}
+.session-swipe-deck.revealing .deck-next {
+  transform: translate3d(0, 0, 0) scale(1);
+  opacity: 1;
+}
+.session-swipe-deck .deck-current.sending {
+  transition: transform 300ms cubic-bezier(.24,.72,.3,1), opacity 260ms ease;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+.session-swipe-deck .deck-current.super-exit {
+  opacity: 0;
+}
+.session-swipe-deck .deck-next .super-like-btn img {
+  animation: none;
+}
+.session-swipe-deck .deck-current.sending .vote:disabled:not(.used),
+.session-swipe-deck .deck-next .vote:disabled:not(.used) {
+  opacity: 1;
+}
+.session-swipe-deck.solo-finishing .deck-next {
+  opacity: 0;
+}
+.swipe-finish-message {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: #395576;
+  text-align: center;
+  pointer-events: none;
+}
+.swipe-finish-message strong { font-size: 24px; color: #152b46; }
+.swipe-finish-message span { font-size: 14px; }
+@media (prefers-reduced-motion: reduce) {
+  .session-swipe-deck .deck-current.sending,
+  .session-swipe-deck .deck-next { transition: none; }
+  .session-swipe-deck .super-like-btn img,
+  .session-swipe-deck .super-spark { animation: none; }
+}

@@ -124,6 +124,75 @@ class SessionFlowTests {
     }
 
     @Test
+    void soloStarFinishesImmediatelyWithoutRatingRemainingCards() {
+        String id = sessions.createSession().sessionId();
+        var solo = sessions.joinSession(id, new JoinRequest(null, "나", List.of(), null, null));
+        sessions.startSession(id, new HostActionRequest(solo.participantId(), solo.actionToken()));
+        var cards = sessions.getCards(id, 1).cards();
+        assertEquals(5, cards.size());
+        var ordinary = sessions.submitSwipes(id, new SwipeBatchRequest(solo.participantId(), solo.actionToken(), 1,
+                List.of(new SwipeItem(cards.get(0).id(), true)), true));
+        assertEquals("ROUND1", ordinary.sessionStatus());
+        Long selected = cards.get(1).id();
+        var star = sessions.submitSwipes(id, new SwipeBatchRequest(solo.participantId(), solo.actionToken(), 1,
+                List.of(new SwipeItem(selected, false, true)), true));
+        assertEquals("DONE", star.sessionStatus());
+        assertEquals(1, star.currentRound());
+        assertEquals(1, star.savedCount());
+        assertTrue(star.roundAdvanced());
+        var result = sessions.getResult(id);
+        assertEquals("UNANIMOUS", result.matchType());
+        assertEquals(selected, result.recommendedMenu().id());
+        var status = sessions.getSessionStatus(id);
+        assertEquals(1, status.currentRoundDoneCount());
+        assertTrue(status.participants().get(0).superLikeUsed());
+        assertEquals(409, assertThrows(ResponseStatusException.class, () ->
+                sessions.submitSwipes(id, new SwipeBatchRequest(solo.participantId(), solo.actionToken(), 1,
+                        List.of(new SwipeItem(cards.get(2).id(), true)), true))).getStatusCode().value());
+    }
+
+    @Test
+    void groupStarCannotFinishRoundEvenWhenSoloFlagIsSent() {
+        String id = sessions.createSession().sessionId();
+        var host = sessions.joinSession(id, new JoinRequest(null, "방장", List.of(), null, null));
+        sessions.joinSession(id, new JoinRequest(null, "친구", List.of(), null, null));
+        sessions.startSession(id, new HostActionRequest(host.participantId(), host.actionToken()));
+        var cards = sessions.getCards(id, 1).cards();
+        var star = sessions.submitSwipes(id, new SwipeBatchRequest(host.participantId(), host.actionToken(), 1,
+                List.of(new SwipeItem(cards.get(0).id(), true, true)), true));
+        assertEquals("ROUND1", star.sessionStatus());
+        assertFalse(star.roundAdvanced());
+        assertEquals(409, assertThrows(ResponseStatusException.class, () -> sessions.getResult(id)).getStatusCode().value());
+    }
+
+    @Test
+    void oldOrGroupClientStarWithoutFinishFlagPreservesRound() {
+        String id = sessions.createSession().sessionId();
+        var host = sessions.joinSession(id, new JoinRequest(null, "방장", List.of(), null, null));
+        sessions.startSession(id, new HostActionRequest(host.participantId(), host.actionToken()));
+        var cards = sessions.getCards(id, 1).cards();
+        var star = sessions.submitSwipes(id, new SwipeBatchRequest(host.participantId(), host.actionToken(), 1,
+                List.of(new SwipeItem(cards.get(0).id(), true, true))));
+        assertEquals("ROUND1", star.sessionStatus());
+        assertFalse(star.roundAdvanced());
+    }
+
+    @Test
+    void soloAllDislikesResultIsNoMatchOnServer() {
+        String id = sessions.createSession().sessionId();
+        var solo = sessions.joinSession(id, new JoinRequest(null, "나", List.of(), null, null));
+        sessions.startSession(id, new HostActionRequest(solo.participantId(), solo.actionToken()));
+        var cards = sessions.getCards(id, 1).cards();
+        sessions.submitSwipes(id, new SwipeBatchRequest(solo.participantId(), solo.actionToken(), 1,
+                cards.stream().map(c -> new SwipeItem(c.id(), false)).toList()));
+        // Explicit host finish, also used by a resumed session; no browser-local votes required.
+        sessions.finish(id, new HostActionRequest(solo.participantId(), solo.actionToken()));
+        var result = sessions.getResult(id);
+        assertEquals("NO_MATCH", result.matchType());
+        assertNull(result.recommendedMenu());
+    }
+
+    @Test
     void checkpointRequiresHostDecisionAndRejectsStaleOrUnavailableActions() {
         var created = sessions.createSession();
         String id = created.sessionId();

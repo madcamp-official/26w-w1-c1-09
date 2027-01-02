@@ -242,13 +242,14 @@ export const api = {
     participantId: string,
     round: number,
     responses: Swipe[],
+    finishOnSuperLike = false,
   ) =>
     request<{
       sessionStatus: SessionStatus["status"];
       currentRound: number;
       roundAdvanced: boolean;
       savedCount: number;
-    }>(path(id) + "/swipes", { participantId, round, responses }),
+    }>(path(id) + "/swipes", { participantId, round, responses, finishOnSuperLike }),
   result: (id: string) => request<Result>(path(id) + "/result"),
   restaurants: (
     id: string,

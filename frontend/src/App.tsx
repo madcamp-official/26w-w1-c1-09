@@ -111,9 +111,11 @@ function App() {
   const [pollError, setPollError] = useState("");
   const [copied, setCopied] = useState("");
   const [manualCode, setManualCode] = useState("");
-  const pointer = useRef<{ x: number; y: number } | null>(null);
+  const pointer = useRef<{ x: number; y: number; id: number } | null>(null);
+  const deckRef = useRef<HTMLDivElement>(null);
   const [drag, setDrag] = useState({ x: 0, y: 0 });
   const [sendingVote, setSendingVote] = useState(false);
+  const [selectedVote, setSelectedVote] = useState<"like" | "dislike" | "super" | null>(null);
   const voteLock = useRef(false);
   const prefetchCreate = useRef<Promise<{ sessionId: string; inviteCode: string }> | null>(null);
   const searchStarted = useRef("");
@@ -210,7 +212,8 @@ function App() {
   ) {
     setIdentity(data);
     setRoom(data.sessionId);
-    if (inviteCode !== undefined) setRoomUrl(inviteCode || "");
+    if (selectedMode === "solo") setRoomUrl("");
+    else if (inviteCode !== undefined) setRoomUrl(inviteCode || "");
     saveRoom({
       identity: data,
       mode: selectedMode,
@@ -224,7 +227,7 @@ function App() {
       (prevLast?.sessionId === data.sessionId ? prevLast.inviteCode : "");
     saveLastRoom({
       sessionId: data.sessionId,
-      inviteCode: resolvedCode,
+      inviteCode: selectedMode === "solo" ? "" : resolvedCode,
       updatedAt: Date.now(),
     });
   }
@@ -243,11 +246,11 @@ function App() {
   async function newSession(selectedMode: "solo" | "group") {
     home(false);
     setMode(selectedMode);
-    setNickname("");
+    setNickname(selectedMode === "solo" ? "나" : "");
     setAllergens([]);
     setRestriction("");
     prefetchCreate.current = api.create().catch(() => null) as Promise<{ sessionId: string; inviteCode: string }> | null;
-    go("join");
+    go(selectedMode === "solo" ? "allergy" : "join");
   }
   function startSolo() { void action(() => newSession("solo")); }
   async function openInvite(code: string) {
@@ -274,7 +277,7 @@ function App() {
     }
 }
   async function submitAllergy() {
-    const name = nickname.trim();
+    const name = mode === "solo" ? "나" : nickname.trim();
     if (!name) throw Error("닉네임을 입력해 주세요.");
     let sid = room;
     let code = status?.inviteCode || "";
@@ -293,6 +296,15 @@ function App() {
       allergens: allRestrictions(),
       userKey: getUserKey(),
     };
+    if (mode === "solo") {
+      // No nickname screen or invitation lobby. Wait until the identity is stored
+      // before making the location step interactive.
+      const data = await api.join(sid, joinPayload);
+      storeIdentity(data, "solo", locationQuery, radius, code || null);
+      setStatus(await api.status(sid));
+      go("location");
+      return;
+    }
     if (isNewRoom) {
       setStatus({
         sessionId: sid,
@@ -412,7 +424,7 @@ function App() {
           return;
         }
         setRoom(state.sessionId);
-        setRoomUrl(state.inviteCode || last.inviteCode || "");
+        setRoomUrl(existing.mode === "solo" ? "" : (state.inviteCode || last.inviteCode || ""));
         setStatus(state);
         setMode(existing.mode || "group");
         setIdentity(existing.identity);
@@ -487,7 +499,7 @@ function App() {
             : modeRef.current === "group"
               ? "group-choice"
               : "home",
-        "allergy": "join",
+        "allergy": modeRef.current === "solo" ? "home" : "join",
         "location": "allergy",
         "distance": "location",
       };
@@ -577,7 +589,7 @@ function App() {
   }, [room, stage, identity]);
   // Polling is the source of truth for shared stages, settings and proposal votes.
   useEffect(() => {
-    if (!identity || !status || status.sessionId !== identity.sessionId ||
+    if (sendingVote || !identity || !status || status.sessionId !== identity.sessionId ||
         !["lobby", "swipe", "wait", "round-decision", "compromise", "no-match"].includes(stage)) return;
     const participant = status.participants.find(p => p.participantId === identity.participantId);
     if (!participant) return;
@@ -600,8 +612,9 @@ function App() {
         return;
       }
       if (mode === "solo") {
-        if (!result.recommendedMenu || result.matchType === "NO_MATCH" ||
-            !Array.from({ length: status.currentRound }, (_, i) => getSwipes(identity, i + 1)).flat().some(v => v.liked)) {
+        // The server's saved votes are authoritative, including a star submitted
+        // before a browser reload or a lost response.
+        if (!result.recommendedMenu || result.matchType === "NO_MATCH") {
           if (stage !== "no-match") go("no-match");
           return;
         }
@@ -657,7 +670,7 @@ function App() {
     }).catch(e => { if (active) setError(errorText(e)); });
     return () => { active = false; };
   }, [identity, status?.sessionId, status?.status, status?.currentRound, status?.currentRoundDoneCount,
-      status?.searchApproved, status?.matchType, status?.proposal?.id, stage, cardRound, loadVersion, result, busy]);
+      status?.searchApproved, status?.matchType, status?.proposal?.id, stage, cardRound, loadVersion, result, busy, sendingVote]);
 
   async function vote(liked: boolean, delayMs = 0, superLiked = false) {
     if (!identity || !cards[cardIndex] || !cardRound) return;
@@ -667,22 +680,26 @@ function App() {
       (v) => v.menuId !== card.id,
     );
     const next = [...saved, { menuId: card.id, liked: finalLiked, superLiked }];
-    // Save only after success; a retry is safe because the server upserts each menu response.
-    await Promise.all([
+    // Keep the outgoing card mounted until the request and animation finish.
+    const [, reply] = await Promise.all([
       delayMs > 0 ? new Promise((resolve) => window.setTimeout(resolve, delayMs)) : Promise.resolve(),
       api.swipe(room, identity.participantId, cardRound, [
         { menuId: card.id, liked: finalLiked, superLiked },
-      ]),
+      ], mode === "solo" && superLiked),
     ]);
     write(swipeKey(identity, cardRound), next);
+    if (roomRef.current !== room) return;
     const answered = new Set(next.map((x) => x.menuId));
     const index = cards.findIndex((c) => !answered.has(c.id));
-    if (index < 0) {
+    if (reply.sessionStatus === "DONE" || reply.currentRound !== cardRound || index < 0) {
+      // In solo mode a super like can end the session before all cards are rated.
+      // Do not temporarily show the next card while fetching the new server status.
       setCardIndex(cards.length);
       go("wait");
     } else setCardIndex(index);
-    // Refresh status in background so next card promotes immediately without waiting on network.
-    void api.status(room).then(setStatus).catch(() => {});
+    void api.status(room).then(nextStatus => {
+      if (roomRef.current === room) setStatus(nextStatus);
+    }).catch(() => {});
   }
   async function search(
     distance = radius,
@@ -781,14 +798,36 @@ function App() {
     }
   }
   async function animateVote(liked: boolean, superLiked = false) {
-    if (busy || voteLock.current) return;
+    if (busy || voteLock.current || !identity || !cards[cardIndex] || !cardRound) return;
     if (superLiked && superLikeUsed) return;
     voteLock.current = true;
+    pointer.current = null;
     setSendingVote(true);
     setVoteError("");
-    setDrag(superLiked ? { x: 0, y: -520 } : { x: liked ? 440 : -440, y: 0 });
-    try { await vote(liked, 220, superLiked); } catch(e) { setVoteError(errorText(e)); }
-    finally { voteLock.current = false; setDrag({ x: 0, y: 0 }); setSendingVote(false); }
+    setSelectedVote(superLiked ? "super" : liked ? "like" : "dislike");
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const bounds = deckRef.current?.getBoundingClientRect();
+    try {
+      // Light the star briefly, then send the card upward with a softer exit.
+      if (superLiked && !reduced) await new Promise(resolve => window.setTimeout(resolve, 90));
+      setDrag(superLiked
+        ? { x: 0, y: -Math.max(520, (bounds?.height || 0) + 80) }
+        : { x: (liked ? 1 : -1) * Math.max(440, (bounds?.width || 0) + 80), y: 0 });
+      await vote(liked, reduced ? 0 : 300, superLiked);
+    } catch (e) {
+      if (roomRef.current === room) {
+        setVoteError(errorText(e));
+        // A timed-out request may have reached the server. Polling reconciles it.
+        void api.status(room).then(nextStatus => {
+          if (roomRef.current === room) setStatus(nextStatus);
+        }).catch(() => {});
+      }
+    } finally {
+      voteLock.current = false;
+      setDrag({ x: 0, y: 0 });
+      setSelectedVote(null);
+      setSendingVote(false);
+    }
   }
   async function copy(value: string, label: string) {
     try {
@@ -887,12 +926,12 @@ function App() {
         <div className="actions"><Button disabled={!nickname.trim() || busy} onClick={() => go("allergy")}>다음으로</Button></div>
       </>}
       {stage === "allergy" && <>
-        <button className="plain back" onClick={() => go("join")}><img src={closeIcon} width="20" height="20" alt="뒤로" /></button>
+        <button className="plain back" onClick={() => mode === "solo" ? home() : go("join")}><img src={closeIcon} width="20" height="20" alt="뒤로" /></button>
         <h1>알러지가 있는 재료를<br/>선택해 주세요</h1>
         <Chips items={["달걀","우유","밀","갑각류","대두","견과류","생선","없음"]}
           selected={allergens.length ? allergens : ["없음"]}
           onToggle={a => a === "없음" ? setAllergens([]) : toggleAllergen(a)}/>
-        <div className="summary-stack"><div><p>닉네임</p><strong>{nickname}</strong></div></div>
+        {mode === "group" && <div className="summary-stack"><div><p>닉네임</p><strong>{nickname}</strong></div></div>}
         <div className="actions"><Button disabled={busy} onClick={() => void action(submitAllergy)}>다음으로</Button></div>
       </>}
       {stage === "location" && <>
@@ -908,17 +947,23 @@ function App() {
           <MapPreview origin={origin} radius={radius} label="카카오맵" />
           <p className="muted small">{origin.addressName}</p>
         </>}
-        <div className="summary-stack"><div><p>알러지 재료</p><strong>{allRestrictions().join(", ") || "없음"}</strong></div><div><p>닉네임</p><strong>{nickname}</strong></div></div>
+        <div className="summary-stack"><div><p>알러지 재료</p><strong>{allRestrictions().join(", ") || "없음"}</strong></div>{mode === "group" && <div><p>닉네임</p><strong>{nickname}</strong></div>}</div>
         <div className="actions"><Button disabled={busy || !identity || !locationQuery.trim()} onClick={() => void action(confirmLocation)}>다음으로</Button></div>
       </>}
       {stage === "distance" && <>
         <button className="plain back" onClick={() => go("location")}><img src={closeIcon} width="20" height="20" alt="뒤로" /></button>
         <h1>이동 가능한 거리를<br/>알려주세요</h1>
         <Chips items={["500m","1km","2km"]} selected={distanceChoice === null ? [] : [formatRadius(distanceChoice)]} onToggle={value => setDistanceChoice(value === "500m" ? 500 : value === "1km" ? 1000 : 2000)} />
-        <div className="summary-stack"><div><p>출발 위치</p><strong>{locationQuery}</strong></div><div><p>알러지 재료</p><strong>{allRestrictions().join(", ") || "없음"}</strong></div><div><p>닉네임</p><strong>{nickname}</strong></div></div>
+        <div className="summary-stack"><div><p>출발 위치</p><strong>{locationQuery}</strong></div><div><p>알러지 재료</p><strong>{allRestrictions().join(", ") || "없음"}</strong></div>{mode === "group" && <div><p>닉네임</p><strong>{nickname}</strong></div>}</div>
         <div className="actions"><Button disabled={busy || distanceChoice === null} onClick={() => void action(confirmDistance)}>다음으로</Button></div>
       </>}
-    {stage === "lobby" && (() => {
+      {stage === "lobby" && mode === "solo" && <div className="middle loading-screen" role="status">
+        <img src={loader} width="64" height="64" alt="" />
+        <h1>추천 카드를 준비하고 있어요</h1>
+        {status?.status === "WAITING" && identity?.isHost && status.location && !busy &&
+          <Button onClick={() => void action(async () => setStatus(await api.start(room, identity.participantId)))}>추천 시작하기</Button>}
+      </div>}
+    {stage === "lobby" && mode === "group" && (() => {
       const displayCode = status?.inviteCode || "";
       return <>
         {backHome}
@@ -956,46 +1001,61 @@ function App() {
       </>;
       })()}
       {stage === "swipe" && card && (() => {
-        const isSuperPull = !superLikeUsed && drag.y < -30 && Math.abs(drag.y) > Math.abs(drag.x) * 1.1;
+        const isSuperPull = selectedVote === "super" || (!superLikeUsed && drag.y < -30 && Math.abs(drag.y) > Math.abs(drag.x) * 1.1);
         const dragMag = Math.hypot(drag.x, drag.y);
+        const soloFinishing = mode === "solo" && selectedVote === "super";
         return <>
         <div className="progress" aria-label={cardIndex + 1 + "/" + cards.length}>
           {cards.map((c,i) => <span key={c.id} className={
             i < cardIndex
               ? "filled"
-              : i === cardIndex && dragMag > 0
-                ? (isSuperPull ? "super-liking" : drag.x > 0 ? "liking" : "disliking")
+              : i === cardIndex && (dragMag > 0 || selectedVote)
+                ? (isSuperPull ? "super-liking" : selectedVote === "like" || drag.x > 0 ? "liking" : "disliking")
                 : ""
           } />)}
         </div>
-        <div className={"card-deck" + (dragMag > 30 || sendingVote ? " revealing" : "")}>
+        <div ref={deckRef} className={"card-deck session-swipe-deck" +
+          (dragMag > 30 ? " revealing" : "") + (soloFinishing ? " solo-finishing" : "")}
+          aria-busy={sendingVote}>
+          {soloFinishing && <div className="swipe-finish-message" role="status">
+            <img src={superLikeActive} width="44" height="44" alt="" />
+            <strong>{card.name}</strong>
+            <span>선택한 음식으로 추천받는 중</span>
+          </div>}
           {[cards[cardIndex + 1], card].filter((item): item is MenuCard => !!item).map((item) => {
             const current = item.id === card.id;
+            const superExit = current && selectedVote === "super" && drag.y <= -400;
             return (
               <div
                 key={item.id}
                 className={current
                   ? "menu-card deck-current " +
                     (sendingVote ? "sending " : pointer.current === null ? "settling " : "") +
-                    (isSuperPull ? "super-pulling" : "")
+                    (isSuperPull ? "super-pulling " : "") + (superExit ? "super-exit" : "")
                   : "menu-card deck-next"}
                 aria-hidden={current ? undefined : true}
-                style={current ? { transform: `translate3d(${drag.x}px, ${drag.y}px, 0) rotate(${drag.x / 25}deg)` } : undefined}
+                inert={!current}
+                style={current ? { transform: `translate3d(${drag.x}px, ${drag.y}px, 0) rotate(${drag.x / 25}deg) scale(${superExit ? 0.92 : 1})` } : undefined}
                 onPointerDown={current ? (e) => {
-                  if (busy || sendingVote || (e.target as HTMLElement).closest("button")) return;
-                  pointer.current = { x: e.clientX, y: e.clientY };
+                  if (busy || voteLock.current || !e.isPrimary || (e.target as HTMLElement).closest("button")) return;
+                  pointer.current = { x: e.clientX, y: e.clientY, id: e.pointerId };
                   e.currentTarget.setPointerCapture(e.pointerId);
                 } : undefined}
                 onPointerMove={current ? (e) => {
-                  if (!pointer.current) return;
+                  if (pointer.current?.id !== e.pointerId || voteLock.current) return;
                   const dx = e.clientX - pointer.current.x;
                   const rawDy = e.clientY - pointer.current.y;
                   const dy = !superLikeUsed && rawDy < 0 ? rawDy : 0;
                   setDrag({ x: dx, y: dy });
                 } : undefined}
-                onPointerCancel={current ? () => { pointer.current = null; setDrag({ x: 0, y: 0 }); } : undefined}
+                onPointerCancel={current ? (e) => {
+                  if (pointer.current?.id === e.pointerId) { pointer.current = null; setDrag({ x: 0, y: 0 }); }
+                } : undefined}
+                onLostPointerCapture={current ? (e) => {
+                  if (pointer.current?.id === e.pointerId) { pointer.current = null; setDrag({ x: 0, y: 0 }); }
+                } : undefined}
                 onPointerUp={current ? (e) => {
-                  if (!pointer.current) return;
+                  if (pointer.current?.id !== e.pointerId) return;
                   const dx = e.clientX - pointer.current.x;
                   const dy = e.clientY - pointer.current.y;
                   pointer.current = null;
@@ -1008,26 +1068,22 @@ function App() {
                   }
                 } : undefined}
               >
-                {current && (
-                  <button
+                <button
                     type="button"
                     aria-label={superLikeUsed ? "슈퍼 좋아요 사용 완료" : "슈퍼 좋아요 (세션 1회)"}
-                    disabled={busy || sendingVote || superLikeUsed}
-                    className={"vote super-like-btn" + (superLikeUsed ? " used" : "") + (isSuperPull ? " active" : "")}
+                    disabled={!current || busy || sendingVote || superLikeUsed}
+                    className={"vote super-like-btn" + (superLikeUsed ? " used" : "") + (current && isSuperPull ? " active" : "")}
                     onClick={() => void animateVote(true, true)}
                   >
-                    <img src={isSuperPull ? superLikeActive : superLikeIcon} alt="" />
-                    {!superLikeUsed && <span className="super-spark s1" aria-hidden="true" />}
-                    {!superLikeUsed && <span className="super-spark s2" aria-hidden="true" />}
-                  </button>
-                )}
+                    <img src={current && isSuperPull ? superLikeActive : superLikeIcon} alt="" />
+                    {current && !superLikeUsed && <span className="super-spark s1" aria-hidden="true" />}
+                    {current && !superLikeUsed && <span className="super-spark s2" aria-hidden="true" />}
+                </button>
                 <MenuImage menu={item} /><h2>{item.name}</h2>
-                {current && (
-                  <div className="votes">
-                    <button aria-label="별로예요" disabled={busy || sendingVote} className="vote" onClick={() => void animateVote(false, false)}><img src={drag.x < -40 && !isSuperPull ? dislikeActive : dislikeIcon} alt="" /></button>
-                    <button aria-label="좋아요" disabled={busy || sendingVote} className="vote yes" onClick={() => void animateVote(true, false)}><img src={drag.x > 40 && !isSuperPull ? likeActive : likeIcon} alt="" /></button>
-                  </div>
-                )}
+                <div className="votes">
+                    <button type="button" aria-label="별로예요" disabled={!current || busy || sendingVote} className="vote" onClick={() => void animateVote(false, false)}><img src={current && !isSuperPull && (selectedVote === "dislike" || drag.x < -40) ? dislikeActive : dislikeIcon} alt="" /></button>
+                    <button type="button" aria-label="좋아요" disabled={!current || busy || sendingVote} className="vote yes" onClick={() => void animateVote(true, false)}><img src={current && !isSuperPull && (selectedVote === "like" || drag.x > 40) ? likeActive : likeIcon} alt="" /></button>
+                </div>
               </div>
             );
           })}
@@ -1035,12 +1091,18 @@ function App() {
         <p className="swipe-hint">
           {superLikeUsed
             ? "카드를 좌우로 밀어 취향을 알려주세요"
-            : "좌우로 밀거나, 위로 올려 슈퍼 좋아요 ★ (1회)"}
+            : mode === "solo"
+              ? "위로 밀거나 별을 누르면 바로 음식점을 찾아요"
+              : "좌우로 밀거나, 위로 올려 슈퍼 좋아요 ★ (1회)"}
         </p>
         {voteError && <p className="error" role="alert">{voteError}</p>}
       </>;
       })()}
-      {stage === "wait" && <>
+      {stage === "wait" && mode === "solo" && <div className="middle loading-screen" role="status">
+        <img src={loader} width="64" height="64" alt="" />
+        <h1>추천 결과를 준비하고 있어요</h1>
+      </div>}
+      {stage === "wait" && mode === "group" && <>
         <h1 className="room-title">친구들을 기다리고 있어요</h1>
         <div className="list-heading"><h3>현재 참여자</h3><span>총 {Math.max(0,(status?.participantCount || 0)-(status?.currentRoundDoneCount || 0))}명 진행 중</span></div>
         <div className="row-list">{status?.participants.map(p => <div className={"row member " + (p.isHost ? "host" : "")} key={p.participantId}>

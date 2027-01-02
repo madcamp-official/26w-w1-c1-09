@@ -343,7 +343,14 @@ public class SessionService {
                 .ifPresent(p -> tasteService.recordSessionSwipes(p.getUserKey(), request.responses()));
 
         boolean roundAdvanced = false;
-        if (isAllParticipantsDoneForRound(sessionId, round, currentCards.size())) {
+        // Explicit solo-mode request; never end a multi-person round on one member's star.
+        if (Boolean.TRUE.equals(request.finishOnSuperLike())
+                && request.responses().stream().anyMatch(SwipeItem::isSuperLiked)
+                && participantId.equals(session.getHostParticipantId())
+                && participantRepository.findBySessionId(sessionId).size() == 1) {
+            finalizeSession(session, evaluateSession(sessionId));
+            roundAdvanced = true;
+        } else if (isAllParticipantsDoneForRound(sessionId, round, currentCards.size())) {
             advanceAfterRound(session);
             roundAdvanced = true;
         }
@@ -613,7 +620,15 @@ public class SessionService {
         String triedName = primary != null && primary.menuName() != null ? primary.menuName().trim() : "";
         String reqName = request != null && request.menuName() != null ? request.menuName().trim() : "";
 
-        List<Long> likedIds = swipeResponseRepository.findBySessionId(sessionId).stream()
+        List<SwipeResponse> savedResponses = swipeResponseRepository.findBySessionId(sessionId);
+        // A solo star is an explicit choice, not permission to silently replace it.
+        if (result.recommendedMenu() != null
+                && (reqName.isEmpty() || reqName.equals(result.recommendedMenu().name()))
+                && savedResponses.stream().anyMatch(r -> r.isSuperLiked()
+                        && r.getMenuId().equals(result.recommendedMenu().id()))) {
+            return null;
+        }
+        List<Long> likedIds = savedResponses.stream()
                 .filter(SwipeResponse::isLiked)
                 .sorted(Comparator.comparing(SwipeResponse::isSuperLiked).reversed())
                 .map(SwipeResponse::getMenuId)
@@ -1323,6 +1338,12 @@ public class SessionService {
             );
         }
 
+        if (participants.size() == 1 && responses.stream().noneMatch(SwipeResponse::isLiked)) {
+            return new EvaluationOutcome("NO_MATCH", "아직 좋아요를 누른 음식이 없습니다.",
+                    "맛집", null, List.of(), participants.size(), respondedParticipants.size(),
+                    null, List.of(), false);
+        }
+
         // 1) 참여자별 X 비율 계산 -> X 도배자 페널티 감쇠: 2.0 * (1 - xRate * 0.5)
         Map<String, List<SwipeResponse>> byParticipant = responses.stream()
                 .collect(Collectors.groupingBy(SwipeResponse::getParticipantId));
@@ -1606,6 +1627,12 @@ public class SessionService {
                 case 3 -> r3Done;
                 default -> isRoundDone(perRound, roundCardCounts, session.getCurrentRound());
             };
+            if (session.getStatus() == Status.DONE && participants.size() == 1
+                    && allResponses.stream().anyMatch(r -> r.getParticipantId().equals(p.getParticipantId())
+                            && r.isSuperLiked() && r.getRound() == session.getCurrentRound()
+                            && r.getMenuId().equals(session.getFinalMenuId()))) {
+                currentDone = true;
+            }
             if (currentDone) {
                 currentRoundDoneCount++;
             }

@@ -135,8 +135,12 @@ public final class SessionDtos {
             String participantId,
             String actionToken,
             int round,
-            List<SwipeItem> responses
+            List<SwipeItem> responses,
+            Boolean finishOnSuperLike
     ) {
+        public SwipeBatchRequest(String participantId, String actionToken, int round, List<SwipeItem> responses) {
+            this(participantId, actionToken, round, responses, false);
+        }
     }
 
     public record SwipeBatchResponse(
