@@ -393,7 +393,7 @@ function App() {
         useRoom,
         query.trim(),
         distance,
-        keyword,
+        _menu?.name || keyword,
         coordinates,
       );
       setRestaurantResult(response);
