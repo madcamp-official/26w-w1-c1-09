@@ -667,7 +667,7 @@ public class SessionService {
                     likedKeywords.add(kw);
                 }
             }
-            if (!likedNames.isEmpty()) {
+            {
                 String baseLabel = (p.getNickname() != null && !p.getNickname().isBlank())
                         ? p.getNickname().trim()
                         : p.getParticipantId();
@@ -677,7 +677,9 @@ public class SessionService {
                     label = baseLabel + " (" + suffix++ + ")";
                 }
                 likesByParticipant.put(label, likedNames);
-                perParticipantKeywords.add(likedKeywords);
+                if (!likedKeywords.isEmpty()) {
+                    perParticipantKeywords.add(likedKeywords);
+                }
             }
         }
 

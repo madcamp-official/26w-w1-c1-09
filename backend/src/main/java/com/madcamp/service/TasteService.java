@@ -246,16 +246,11 @@ public class TasteService {
         Map<String, Double> groupScores = new HashMap<>();
         for (String feature : allFeatures) {
             double sum = 0.0;
-            int strongDislikers = 0;
             for (Map<String, Double> userMap : perUserScores) {
                 double v = userMap.getOrDefault(feature, 0.0);
                 sum += v;
-                if (v <= -0.30) strongDislikers++;
             }
             double avg = sum / perUserScores.size();
-            if (perUserScores.size() > 1 && strongDislikers > 0) {
-                avg -= 0.35 * strongDislikers;
-            }
             groupScores.put(feature, clamp(avg, -1.0, 1.0));
         }
 
@@ -391,13 +386,11 @@ public class TasteService {
         Set<String> features = extractFeatures(menu);
         if (features.isEmpty()) return 0.0;
         double sum = 0.0;
-        double vetoPenalty = 0.0;
         for (String f : features) {
             double v = featureScores.getOrDefault(f, 0.0);
             sum += v;
-            if (v <= -0.35) vetoPenalty += v * 0.45;
         }
-        return clamp((sum / features.size()) + vetoPenalty, -1.0, 1.0);
+        return clamp(sum / features.size(), -1.0, 1.0);
     }
 
     private String deriveTasteType(Map<String, Double> scores) {
