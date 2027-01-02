@@ -454,6 +454,9 @@ public class SessionService {
         );
         boolean skipProposal = "UNANIMOUS".equals(outcome.matchType) || "VENUE_COMPROMISE".equals(outcome.matchType);
         session.propose(skipProposal ? null : nextProposal(session));
+        if ("VENUE_COMPROMISE".equals(outcome.matchType)) {
+            session.approveSearch();
+        }
         groupSessionRepository.save(session);
     }
 
@@ -706,7 +709,7 @@ public class SessionService {
     public SessionStatusResponse approve(String id, HostActionRequest request) {
         GroupSession session = lockSession(id);
         validateHost(session, request);
-        if (session.getStatus() != Status.DONE || !"UNANIMOUS".equals(session.getMatchType()))
+        if (session.getStatus() != Status.DONE || (!"UNANIMOUS".equals(session.getMatchType()) && !"VENUE_COMPROMISE".equals(session.getMatchType())))
             throw new ResponseStatusException(HttpStatus.CONFLICT, "메뉴에 합의해야 합니다.");
         session.approveSearch();
         return buildStatusResponse(session);
